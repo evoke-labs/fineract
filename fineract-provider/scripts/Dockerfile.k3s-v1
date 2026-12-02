@@ -1,5 +1,5 @@
 # check=skip=InvalidDefaultArgInFrom
-# Used by deploy-k3s-v1.sh: swaps only the application jar into the running v1 image,
+# Used by .github/workflows/deploy-orel-live.yml: swaps only the application jar into the v1 base image,
 # so CMD, env, jre/lib/ext jars and /app/logback.xml stay identical.
 # Build context: a directory containing just fineract-provider.jar.
 ARG BASE_IMAGE

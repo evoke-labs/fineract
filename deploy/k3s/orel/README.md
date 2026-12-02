@@ -85,6 +85,3 @@ Optional variables: `FINERACT_BASE_IMAGE`, `OREL_FINERACT_BAKE_SECONDS`, `OREL_F
 
 The pull secret `ghcr-pull` must be able to read `ghcr.io/evoke-labs/fineract` (the package is created by the
 first push and linked to this repo).
-
-`fineract-provider/scripts/deploy-k3s-v1.sh` is the older manual script (old cluster: t651, fineract-jobs). Use
-this pipeline for Orel.
