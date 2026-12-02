@@ -30,12 +30,13 @@ env:
   # The original v1 image (Corretto 8, /app layout, jre/lib/ext jars, logback.xml). Only the jar is
   # replaced, so each build stacks one layer on this fixed base, never on the previous build.
   BASE_IMAGE: ${{ vars.FINERACT_BASE_IMAGE || '269280350252.dkr.ecr.us-east-1.amazonaws.com/evoke-labs/fineract-backend@sha256:9536df1f75ff5b9af71bf9e1a2828d69b96d0b11671c310aab9c1a72929aded6' }}
-  # A push always deploys; a manual run deploys only with mode=deploy.
-  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'deploy' && '1' || '' }}
+  # A manual run deploys only with mode=deploy. A push deploys only once the repo variable
+  # OREL_FINERACT_AUTO_DEPLOY is 'true' (safety switch for the first runs); until then it is a dry run.
+  DRY_RUN: ${{ ((github.event_name == 'workflow_dispatch' && inputs.mode != 'deploy') || (github.event_name == 'push' && vars.OREL_FINERACT_AUTO_DEPLOY != 'true')) && '1' || '' }}
 
 jobs:
   build:
-    name: Build jar and image${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'deploy' && ' (dry run)' || '' }}
+    name: Build jar and image${{ ((github.event_name == 'workflow_dispatch' && inputs.mode != 'deploy') || (github.event_name == 'push' && vars.OREL_FINERACT_AUTO_DEPLOY != 'true')) && ' (dry run)' || '' }}
     # workflow_dispatch can target any branch; only fli-live may reach the cluster.
     if: github.ref == 'refs/heads/fli-live'
     runs-on: ubuntu-latest
@@ -130,7 +131,7 @@ jobs:
           echo "ref=${IMAGE_REPO}@${DIGEST}" >> "$GITHUB_OUTPUT"
 
   deploy:
-    name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'deploy' && 'Dry run' || 'Canary deploy' }} fineract
+    name: ${{ ((github.event_name == 'workflow_dispatch' && inputs.mode != 'deploy') || (github.event_name == 'push' && vars.OREL_FINERACT_AUTO_DEPLOY != 'true')) && 'Dry run' || 'Canary deploy' }} fineract
     needs: build
     runs-on: ubuntu-latest
     environment: k3s-orel

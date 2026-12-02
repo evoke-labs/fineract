@@ -14,6 +14,8 @@ push to fli-live
 
 - **Manual run:** Actions → *Deploy fli-live to Orel k3s* → Run workflow, `mode=dry-run` (default) builds without
   pushing and sends every cluster write as a server-side dry run. `mode=deploy` does a real deploy.
+- **Safety switch:** a push deploys only when the repo variable `OREL_FINERACT_AUTO_DEPLOY` is `true`; otherwise
+  it runs the dry run.
 - **Only `fli-live` deploys.** The `k3s-orel` environment admits only that branch.
 - **Deploy by digest.** The cluster runs exactly the image that was built; tags are for people.
 - **No-op:** if deploy/fineract already runs that image with the same env sha, nothing changes.
