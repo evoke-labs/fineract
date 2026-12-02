@@ -1,0 +1,243 @@
+# Builds fineract-provider.jar from fli-staging, layers it onto the v1 base image and canary-deploys it
+# to the single-node Orel staging k3s on fli-stg-orel (172.16.213.1, namespace fused). Same scripts as
+# fli-live (deploy-orel-live.yml). The k3s API is reached in two SSH hops: fli-bastion (gha-tunnel, may
+# only open 172.16.213.1:22) -> fli-stg-orel (gha-tunnel, may only open 127.0.0.1:6443).
+# Runtime env comes from secrets-manager env fineract-staging. Every run does the dry run first;
+# mode=dry-run stops there. Docs: deploy/k3s/orel/README.md#staging
+name: Deploy fli-staging to Orel staging k3s
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'dry-run: build without pushing, validate on the cluster with server-side dry runs, change nothing. deploy: push and canary-deploy.'
+        type: choice
+        options:
+          - dry-run
+          - deploy
+        default: dry-run
+  push:
+    branches:
+      - fli-staging
+
+permissions:
+  contents: read
+
+concurrency:
+  group: k3s-fineract-staging-deploy
+  cancel-in-progress: false
+
+env:
+  IMAGE_REPO: ghcr.io/evoke-labs/fineract
+  # The original v1 image (Corretto 8, /app layout, jre/lib/ext jars, logback.xml). Only the jar is
+  # replaced, so each build stacks one layer on this fixed base, never on the previous build.
+  BASE_IMAGE: ${{ vars.FINERACT_BASE_IMAGE || '269280350252.dkr.ecr.us-east-1.amazonaws.com/evoke-labs/fineract-backend@sha256:9536df1f75ff5b9af71bf9e1a2828d69b96d0b11671c310aab9c1a72929aded6' }}
+  # A push always deploys; a manual run deploys only with mode=deploy.
+  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'deploy' && '1' || '' }}
+
+jobs:
+  build:
+    name: Build jar and image${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'deploy' && ' (dry run)' || '' }}
+    # workflow_dispatch can target any branch; only fli-staging may reach the staging cluster.
+    if: github.ref == 'refs/heads/fli-staging'
+    runs-on: ubuntu-latest
+    # For the ECR pull key; the environment only admits fli-staging.
+    environment: k3s-orel-staging
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.ref }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 8 (Corretto, as on the old Jenkins)
+        uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: '8'
+          cache: gradle
+
+      # build.gradle needs Gradle 3.0 (fineract-provider wrapper) and Java 8; build-jar.sh checks both.
+      - name: Build fineract-provider.jar
+        run: ./build-jar.sh
+
+      - name: Prepare image build context (the jar only)
+        run: |
+          mkdir -p "$RUNNER_TEMP/ctx"
+          cp build/libs/fineract-provider.jar "$RUNNER_TEMP/ctx/fineract-provider.jar"
+          echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          echo "CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
+      # The base image is in private ECR.
+      - name: Configure AWS credentials (ECR pull)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.ECR_PULL_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.ECR_PULL_AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
+
+      - name: Log in to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+        with:
+          registries: '269280350252'
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: env.DRY_RUN != '1'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build${{ env.DRY_RUN != '1' && ' and push' || ' (dry run, no push)' }}
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/ctx
+          file: fineract-provider/scripts/Dockerfile.k3s-v1
+          platforms: linux/amd64
+          provenance: false
+          push: ${{ env.DRY_RUN != '1' }}
+          tags: |
+            ${{ env.IMAGE_REPO }}:fli-staging-${{ env.SHORT_SHA }}
+            ${{ env.DRY_RUN != '1' && format('{0}:fli-staging-latest', env.IMAGE_REPO) || '' }}
+          build-args: |
+            BASE_IMAGE=${{ env.BASE_IMAGE }}
+            REVISION=${{ github.sha }}
+            CREATED=${{ env.CREATED }}
+          # Links the package to this repo, so GITHUB_TOKEN keeps write access to it.
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+      # Deploy by digest so the cluster runs exactly what was just built, whatever the tags do later.
+      - name: Output image ref
+        id: image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SHA_TAG: ${{ env.IMAGE_REPO }}:fli-staging-${{ env.SHORT_SHA }}
+        run: |
+          if [[ $DRY_RUN == 1 ]]; then
+            echo "ref=$SHA_TAG" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::build-push-action returned no image digest"
+            exit 1
+          fi
+          echo "ref=${IMAGE_REPO}@${DIGEST}" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'deploy' && 'Dry run' || 'Canary deploy' }} fineract (staging)
+    needs: build
+    runs-on: ubuntu-latest
+    environment: k3s-orel-staging
+    timeout-minutes: 45
+    env:
+      # fli-bastion (Elastic IP), then fli-stg-orel (private address only).
+      STG_BASTION_HOST: ${{ vars.STG_BASTION_HOST || '3.217.135.249' }}
+      STG_K3S_HOST: ${{ vars.STG_K3S_HOST || '172.16.213.1' }}
+      STG_SSH_USER: ${{ vars.STG_SSH_USER || 'gha-tunnel' }}
+      KUBECTL_VERSION: ${{ vars.STG_KUBECTL_VERSION || 'v1.37.2' }}
+      ENV_SLUG: ${{ vars.STG_FINERACT_ENV_SLUG || 'fineract-staging' }}
+    # Never `set -x` in these steps: they handle the SSH key, the kubeconfig token and the env.
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: ci/k3s
+
+      - name: Install kubectl ${{ env.KUBECTL_VERSION }}
+        run: |
+          set -euo pipefail
+          base=https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSLo "$RUNNER_TEMP/bin/kubectl" "$base/kubectl"
+          echo "$(curl -fsSL "$base/kubectl.sha256")  $RUNNER_TEMP/bin/kubectl" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/bin/kubectl"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # Secrets only ever go to 0600 files under a private temp dir.
+      - name: Write SSH key, known_hosts, ssh config and kubeconfig
+        env:
+          STG_SSH_PRIVATE_KEY: ${{ secrets.STG_SSH_PRIVATE_KEY }}
+          STG_SSH_KNOWN_HOSTS: ${{ secrets.STG_SSH_KNOWN_HOSTS }}
+          STG_KUBECONFIG: ${{ secrets.STG_KUBECONFIG }}
+        run: |
+          for name in STG_SSH_PRIVATE_KEY STG_SSH_KNOWN_HOSTS STG_KUBECONFIG; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Secret $name is not set in environment k3s-orel-staging"
+              exit 1
+            fi
+          done
+          umask 077
+          creds_dir="$(mktemp -d "$RUNNER_TEMP/k3s.XXXXXX")"
+          printf '%s\n' "$STG_SSH_PRIVATE_KEY" > "$creds_dir/id"
+          printf '%s\n' "$STG_SSH_KNOWN_HOSTS" > "$creds_dir/known_hosts"
+          printf '%s\n' "$STG_KUBECONFIG" > "$creds_dir/kubeconfig"
+          # Options go in a config file: command-line -o options do not reach the jump host.
+          cat > "$creds_dir/ssh_config" << EOF
+          Host stg-bastion
+            HostName $STG_BASTION_HOST
+          Host stg-k3s
+            HostName $STG_K3S_HOST
+            ProxyJump stg-bastion
+          Host *
+            User $STG_SSH_USER
+            IdentityFile $creds_dir/id
+            IdentitiesOnly yes
+            BatchMode yes
+            StrictHostKeyChecking yes
+            UserKnownHostsFile $creds_dir/known_hosts
+            ServerAliveInterval 30
+            ConnectTimeout 15
+          EOF
+          chmod 600 "$creds_dir"/*
+          echo "CREDS_DIR=$creds_dir" >> "$GITHUB_ENV"
+          echo "KUBECONFIG=$creds_dir/kubeconfig" >> "$GITHUB_ENV"
+
+      - name: Env Secret from secrets-manager ${{ env.ENV_SLUG }}
+        env:
+          SECRETS_MANAGER_API_KEY: ${{ secrets.SECRETS_MANAGER_API_KEY }}
+        run: |
+          [[ -n $SECRETS_MANAGER_API_KEY ]] || { echo "::error::Secret SECRETS_MANAGER_API_KEY is not set in environment k3s-orel-staging"; exit 1; }
+          umask 077
+          OUT="$CREDS_DIR/env.json" ci/k3s/fetch-env.sh
+          ENV_JSON="$CREDS_DIR/env.json" OUT="$CREDS_DIR/fineract-env.json" ci/k3s/render-env.sh
+          echo "SECRET_MANIFEST=$CREDS_DIR/fineract-env.json" >> "$GITHUB_ENV"
+
+      - name: Open SSH tunnel to the staging k3s API (fli-bastion -> fli-stg-orel)
+        run: |
+          # A short control socket path (sun_path is limited to 108 bytes).
+          sock=$(mktemp -u /tmp/stg-k3s.XXXXXX)
+          echo "K3S_SOCK=$sock" >> "$GITHUB_ENV"
+          ssh -F "$CREDS_DIR/ssh_config" -f -N -M -S "$sock" -o ExitOnForwardFailure=yes \
+            -L 127.0.0.1:16443:127.0.0.1:6443 stg-k3s
+          kubectl version --request-timeout=15s > /dev/null
+          echo "staging k3s API reachable"
+
+      - name: Check deploy permissions
+        run: |
+          for check in "patch deployment/fineract" "create deployments" "patch secret/fineract-env" "get service/fineract-canary"; do
+            # shellcheck disable=SC2086 # word splitting on purpose
+            kubectl auth can-i $check -n fused > /dev/null || { echo "::error::gha-fineract-deployer cannot $check"; exit 1; }
+          done
+
+      - name: ${{ env.DRY_RUN == '1' && 'Dry run (server-side validation only)' || 'Canary deploy' }}
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          BAKE_SECONDS: ${{ vars.STG_FINERACT_BAKE_SECONDS || '60' }}
+        run: bash ci/k3s/canary-deploy.sh
+
+      - name: Close tunnel and remove credentials
+        if: always()
+        run: |
+          if [[ -n "${CREDS_DIR:-}" && -d "$CREDS_DIR" ]]; then
+            [[ -n "${K3S_SOCK:-}" ]] && ssh -F "$CREDS_DIR/ssh_config" -S "$K3S_SOCK" -O exit stg-k3s 2> /dev/null || true
+            find "$CREDS_DIR" -type f -exec shred -u {} + 2> /dev/null || true
+            rm -rf "$CREDS_DIR"
+          fi
