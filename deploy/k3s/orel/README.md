@@ -36,7 +36,8 @@ push to fli-live
    `/fineract-provider/api/v1/evoke/health?tenantIdentifier=default` (https 8443, through Service
    `fineract-canary` and the API server proxy). Any failure deletes the canary; stable is untouched.
 5. **Promote.** One JSON patch on deploy/fineract: container (image, env source, command), template annotations,
-   pull secret, change-cause. Rolling update (maxSurge 1 / maxUnavailable 0, as set on the Deployment). A failed
+   pull secret, change-cause, and a hard one-pod-per-node spread (`DoNotSchedule`, `nodeTaintsPolicy: Honor`, so
+   a down node does not block rescheduling). Rolling update (maxSurge 1 / maxUnavailable 0, as set on the Deployment). A failed
    rollout runs `kubectl rollout undo`.
 6. The canary is deleted.
 

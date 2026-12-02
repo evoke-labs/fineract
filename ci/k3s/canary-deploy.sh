@@ -172,14 +172,21 @@ canary_manifest() {
   ' <<<"$stable_json"
 }
 
+# One pod per node, hard: both pods on one node meant a single node failure took Fineract down
+# (2026-12-02). Counts the canary too (same app label). nodeTaintsPolicy Honor leaves a down or cordoned
+# node (NoSchedule/NoExecute taints) out of the count, so the pods can still be rescheduled onto the
+# remaining node; nodeAffinityPolicy Honor counts only the nodes the Deployment's nodeAffinity allows.
+SPREAD='[{"maxSkew":1,"topologyKey":"kubernetes.io/hostname","whenUnsatisfiable":"DoNotSchedule","labelSelector":{"matchLabels":{"app":"fineract"}},"nodeAffinityPolicy":"Honor","nodeTaintsPolicy":"Honor"}]'
+
 promote_patch() {
   jq -nc --argjson i "$idx" --arg name "$CONTAINER" --argjson c "$(new_container)" \
     --argjson ann "$(template_annotations)" --argjson ps "$(pull_secrets)" \
-    --arg cause "gha-fineract-deploy $REVISION $IMAGE" '[
+    --argjson spread "$SPREAD" --arg cause "gha-fineract-deploy $REVISION $IMAGE" '[
       {op: "test", path: "/spec/template/spec/containers/\($i)/name", value: $name},
       {op: "replace", path: "/spec/template/spec/containers/\($i)", value: $c},
       {op: "add", path: "/spec/template/metadata/annotations", value: $ann},
       {op: "add", path: "/spec/template/spec/imagePullSecrets", value: $ps},
+      {op: "add", path: "/spec/template/spec/topologySpreadConstraints", value: $spread},
       {op: "add", path: "/metadata/annotations/kubernetes.io~1change-cause", value: $cause}
     ]'
 }
