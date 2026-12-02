@@ -1,0 +1,10 @@
+# check=skip=InvalidDefaultArgInFrom
+# Used by .github/workflows/deploy-orel-live.yml: swaps only the application jar into the v1 base image,
+# so CMD, env, jre/lib/ext jars and /app/logback.xml stay identical.
+# Build context: a directory containing just fineract-provider.jar.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+ARG REVISION
+ARG CREATED
+LABEL org.opencontainers.image.revision=$REVISION org.opencontainers.image.created=$CREATED
+COPY fineract-provider.jar /app/fineract-provider.jar

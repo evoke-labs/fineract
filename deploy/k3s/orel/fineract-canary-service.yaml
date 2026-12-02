@@ -1,0 +1,21 @@
+# Health-check entry point for the canary pod only (ci/k3s/canary-deploy.sh calls it through the API
+# server service proxy). It takes no user traffic: orel-fr.fused.lk goes to Service fineract, which the
+# canary pod joins through its app=fineract label. Applied once by a cluster admin.
+apiVersion: v1
+kind: Service
+metadata:
+  name: fineract-canary
+  namespace: fused
+  labels:
+    app: fineract
+    app.kubernetes.io/managed-by: gha-fineract-deploy
+spec:
+  type: ClusterIP
+  selector:
+    app: fineract
+    track: canary
+  ports:
+    - name: https
+      port: 8443
+      targetPort: 8443
+      protocol: TCP
