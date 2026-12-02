@@ -71,7 +71,7 @@ public class TenantAwareTenantIdentifierFilter extends GenericFilterBean {
     private final CacheWritePlatformService cacheWritePlatformService;
 
     private final String tenantRequestHeader = "Fineract-Platform-TenantId";
-    private final String bypassMakerCheckerHeader = "Fineract-Bypass-Maker-Checker";
+    private final String bypassMakerCheckerParam = "bypassMakerChecker";
     private final boolean exceptionIfHeaderMissing = true;
     private final String apiUri = "/api/v1/";
 
@@ -131,7 +131,7 @@ public class TenantAwareTenantIdentifierFilter extends GenericFilterBean {
                     ThreadLocalContextUtil.setAuthToken(authToken.replaceFirst("bearer ", ""));
                 }
 
-                ThreadLocalContextUtil.setBypassMakerChecker(Boolean.parseBoolean(request.getHeader(this.bypassMakerCheckerHeader)));
+                ThreadLocalContextUtil.setBypassMakerChecker(Boolean.parseBoolean(request.getParameter(this.bypassMakerCheckerParam)));
 
                 if (!firstRequestProcessed) {
                     final String baseUrl = request.getRequestURL().toString()
