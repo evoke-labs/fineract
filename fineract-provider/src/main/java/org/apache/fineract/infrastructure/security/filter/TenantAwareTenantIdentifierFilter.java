@@ -131,7 +131,9 @@ public class TenantAwareTenantIdentifierFilter extends GenericFilterBean {
                     ThreadLocalContextUtil.setAuthToken(authToken.replaceFirst("bearer ", ""));
                 }
 
-                ThreadLocalContextUtil.setBypassMakerChecker(Boolean.parseBoolean(request.getParameter(this.bypassMakerCheckerParam)));
+                // bypassMakerChecker=true may come as a request header or as a query parameter
+                ThreadLocalContextUtil.setBypassMakerChecker(Boolean.parseBoolean(request.getHeader(this.bypassMakerCheckerParam))
+                        || Boolean.parseBoolean(request.getParameter(this.bypassMakerCheckerParam)));
 
                 if (!firstRequestProcessed) {
                     final String baseUrl = request.getRequestURL().toString()

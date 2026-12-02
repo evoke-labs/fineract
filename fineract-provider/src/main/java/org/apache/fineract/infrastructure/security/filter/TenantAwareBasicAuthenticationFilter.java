@@ -135,7 +135,9 @@ public class TenantAwareBasicAuthenticationFilter extends BasicAuthenticationFil
                     ThreadLocalContextUtil.setAuthToken(authToken.replaceFirst("Basic ", ""));
                 }
 
-                ThreadLocalContextUtil.setBypassMakerChecker(Boolean.parseBoolean(request.getParameter(this.bypassMakerCheckerParam)));
+                // bypassMakerChecker=true may come as a request header or as a query parameter
+                ThreadLocalContextUtil.setBypassMakerChecker(Boolean.parseBoolean(request.getHeader(this.bypassMakerCheckerParam))
+                        || Boolean.parseBoolean(request.getParameter(this.bypassMakerCheckerParam)));
 
                 if (!firstRequestProcessed) {
                     final String baseUrl = request.getRequestURL().toString().replace(request.getPathInfo(), "/");
