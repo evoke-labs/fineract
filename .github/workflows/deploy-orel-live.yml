@@ -1,0 +1,232 @@
+# Builds fineract-provider.jar, layers it onto the v1 base image and canary-deploys it to the live
+# Orel k3s cluster (k3s-0001..0003, namespace fused), tunnelling to the k3s API through fli-bastion.
+# Runtime env comes from secrets-manager env fineract-live. Every run does the dry run first;
+# mode=dry-run stops there. Design, one-time setup and rollback: deploy/k3s/orel/README.md
+name: Deploy fli-live to Orel k3s
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'dry-run: build without pushing, validate on the cluster with server-side dry runs, change nothing. deploy: push and canary-deploy.'
+        type: choice
+        options:
+          - dry-run
+          - deploy
+        default: dry-run
+  push:
+    branches:
+      - fli-live
+
+permissions:
+  contents: read
+
+concurrency:
+  group: k3s-fineract-deploy
+  cancel-in-progress: false
+
+env:
+  IMAGE_REPO: ghcr.io/evoke-labs/fineract
+  # The original v1 image (Corretto 8, /app layout, jre/lib/ext jars, logback.xml). Only the jar is
+  # replaced, so each build stacks one layer on this fixed base, never on the previous build.
+  BASE_IMAGE: ${{ vars.FINERACT_BASE_IMAGE || '269280350252.dkr.ecr.us-east-1.amazonaws.com/evoke-labs/fineract-backend@sha256:9536df1f75ff5b9af71bf9e1a2828d69b96d0b11671c310aab9c1a72929aded6' }}
+  # A push always deploys; a manual run deploys only with mode=deploy.
+  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'deploy' && '1' || '' }}
+
+jobs:
+  build:
+    name: Build jar and image${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'deploy' && ' (dry run)' || '' }}
+    # workflow_dispatch can target any branch; only fli-live may reach the cluster.
+    if: github.ref == 'refs/heads/fli-live'
+    runs-on: ubuntu-latest
+    # For the ECR pull key; the environment only admits fli-live.
+    environment: k3s-orel
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.ref }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 8 (Corretto, as on the old Jenkins)
+        uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: '8'
+          cache: gradle
+
+      # build.gradle needs Gradle 3.0 (fineract-provider wrapper) and Java 8; build-jar.sh checks both.
+      - name: Build fineract-provider.jar
+        run: ./build-jar.sh
+
+      - name: Prepare image build context (the jar only)
+        run: |
+          mkdir -p "$RUNNER_TEMP/ctx"
+          cp build/libs/fineract-provider.jar "$RUNNER_TEMP/ctx/fineract-provider.jar"
+          echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          echo "CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
+      # The base image is in private ECR.
+      - name: Configure AWS credentials (ECR pull)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.ECR_PULL_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.ECR_PULL_AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
+
+      - name: Log in to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+        with:
+          registries: '269280350252'
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: env.DRY_RUN != '1'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build${{ env.DRY_RUN != '1' && ' and push' || ' (dry run, no push)' }}
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/ctx
+          file: fineract-provider/scripts/Dockerfile.k3s-v1
+          platforms: linux/amd64
+          provenance: false
+          push: ${{ env.DRY_RUN != '1' }}
+          tags: |
+            ${{ env.IMAGE_REPO }}:fli-live-${{ env.SHORT_SHA }}
+            ${{ env.DRY_RUN != '1' && format('{0}:fli-live-latest', env.IMAGE_REPO) || '' }}
+          build-args: |
+            BASE_IMAGE=${{ env.BASE_IMAGE }}
+            REVISION=${{ github.sha }}
+            CREATED=${{ env.CREATED }}
+          # Links the package to this repo, so GITHUB_TOKEN keeps write access to it.
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+      # Deploy by digest so the cluster runs exactly what was just built, whatever the tags do later.
+      - name: Output image ref
+        id: image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SHA_TAG: ${{ env.IMAGE_REPO }}:fli-live-${{ env.SHORT_SHA }}
+        run: |
+          if [[ $DRY_RUN == 1 ]]; then
+            echo "ref=$SHA_TAG" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::build-push-action returned no image digest"
+            exit 1
+          fi
+          echo "ref=${IMAGE_REPO}@${DIGEST}" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'deploy' && 'Dry run' || 'Canary deploy' }} fineract
+    needs: build
+    runs-on: ubuntu-latest
+    environment: k3s-orel
+    timeout-minutes: 60
+    env:
+      OREL_SSH_HOST: ${{ vars.OREL_BASTION_HOST || '3.217.135.249' }}
+      OREL_SSH_USER: ${{ vars.OREL_SSH_USER || 'gha-tunnel' }}
+      # gha-tunnel on fli-bastion may only forward to k3s-0001/0002:6443 (permitopen).
+      OREL_K3S_API_NODES: ${{ vars.OREL_K3S_API_NODES || '172.16.116.252 172.16.121.140' }}
+      KUBECTL_VERSION: ${{ vars.OREL_KUBECTL_VERSION || 'v1.37.2' }}
+      ENV_SLUG: ${{ vars.OREL_FINERACT_ENV_SLUG || 'fineract-live' }}
+    # Never `set -x` in these steps: they handle the SSH key, the kubeconfig token and the env.
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: ci/k3s
+
+      - name: Install kubectl ${{ env.KUBECTL_VERSION }}
+        run: |
+          set -euo pipefail
+          base=https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSLo "$RUNNER_TEMP/bin/kubectl" "$base/kubectl"
+          echo "$(curl -fsSL "$base/kubectl.sha256")  $RUNNER_TEMP/bin/kubectl" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/bin/kubectl"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # Secrets only ever go to 0600 files under a private temp dir.
+      - name: Write SSH key, known_hosts and kubeconfig
+        env:
+          OREL_SSH_PRIVATE_KEY: ${{ secrets.OREL_SSH_PRIVATE_KEY }}
+          OREL_SSH_KNOWN_HOSTS: ${{ secrets.OREL_SSH_KNOWN_HOSTS }}
+          OREL_KUBECONFIG: ${{ secrets.OREL_KUBECONFIG }}
+        run: |
+          for name in OREL_SSH_PRIVATE_KEY OREL_SSH_KNOWN_HOSTS OREL_KUBECONFIG; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Secret $name is not set in environment k3s-orel"
+              exit 1
+            fi
+          done
+          umask 077
+          creds_dir="$(mktemp -d "$RUNNER_TEMP/k3s.XXXXXX")"
+          printf '%s\n' "$OREL_SSH_PRIVATE_KEY" > "$creds_dir/id"
+          printf '%s\n' "$OREL_SSH_KNOWN_HOSTS" > "$creds_dir/known_hosts"
+          printf '%s\n' "$OREL_KUBECONFIG" > "$creds_dir/kubeconfig"
+          chmod 600 "$creds_dir"/*
+          echo "CREDS_DIR=$creds_dir" >> "$GITHUB_ENV"
+          echo "KUBECONFIG=$creds_dir/kubeconfig" >> "$GITHUB_ENV"
+
+      - name: Env Secret from secrets-manager ${{ env.ENV_SLUG }}
+        env:
+          SECRETS_MANAGER_API_KEY: ${{ secrets.SECRETS_MANAGER_API_KEY }}
+        run: |
+          [[ -n $SECRETS_MANAGER_API_KEY ]] || { echo "::error::Secret SECRETS_MANAGER_API_KEY is not set in environment k3s-orel"; exit 1; }
+          umask 077
+          OUT="$CREDS_DIR/env.json" ci/k3s/fetch-env.sh
+          ENV_JSON="$CREDS_DIR/env.json" OUT="$CREDS_DIR/fineract-env.json" ci/k3s/render-env.sh
+          echo "SECRET_MANIFEST=$CREDS_DIR/fineract-env.json" >> "$GITHUB_ENV"
+
+      - name: Open SSH tunnel to the k3s API through fli-bastion
+        run: |
+          for node in $OREL_K3S_API_NODES; do
+            echo "Trying k3s API node $node via $OREL_SSH_HOST"
+            if ssh -f -N -M -S "$CREDS_DIR/ssh.sock" \
+                -o BatchMode=yes -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes \
+                -o ServerAliveInterval=30 -o ConnectTimeout=15 -o StrictHostKeyChecking=yes \
+                -o UserKnownHostsFile="$CREDS_DIR/known_hosts" -i "$CREDS_DIR/id" \
+                -L "127.0.0.1:16443:$node:6443" "$OREL_SSH_USER@$OREL_SSH_HOST" &&
+              kubectl version --request-timeout=10s > /dev/null; then
+              echo "k3s API reachable through $node"
+              exit 0
+            fi
+            ssh -S "$CREDS_DIR/ssh.sock" -O exit "$OREL_SSH_USER@$OREL_SSH_HOST" 2> /dev/null || true
+          done
+          echo "::error::No k3s API node reachable through $OREL_SSH_HOST"
+          exit 1
+
+      - name: Check deploy permissions
+        run: |
+          for check in "patch deployment/fineract" "create deployments" "patch secret/fineract-env" "get service/fineract-canary"; do
+            # shellcheck disable=SC2086 # word splitting on purpose
+            kubectl auth can-i $check -n fused > /dev/null || { echo "::error::gha-fineract-deployer cannot $check"; exit 1; }
+          done
+
+      - name: ${{ env.DRY_RUN == '1' && 'Dry run (server-side validation only)' || 'Canary deploy' }}
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          BAKE_SECONDS: ${{ vars.OREL_FINERACT_BAKE_SECONDS || '300' }}
+        run: bash ci/k3s/canary-deploy.sh
+
+      - name: Close tunnel and remove credentials
+        if: always()
+        run: |
+          if [[ -n "${CREDS_DIR:-}" && -d "$CREDS_DIR" ]]; then
+            ssh -S "$CREDS_DIR/ssh.sock" -O exit "$OREL_SSH_USER@$OREL_SSH_HOST" 2> /dev/null || true
+            find "$CREDS_DIR" -type f -exec shred -u {} + 2> /dev/null || true
+            rm -rf "$CREDS_DIR"
+          fi

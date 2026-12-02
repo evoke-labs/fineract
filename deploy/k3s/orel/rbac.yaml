@@ -1,0 +1,85 @@
+# CI identity for the Fineract deploy on the Orel cluster (k3s-0001..0003), namespace fused only.
+# Applied once by a cluster admin, never by CI. Separate from the backend, frontend and reporting
+# deployers, so this repo's token can only touch Fineract's own objects.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gha-fineract-deployer
+  namespace: fused
+---
+# Long-lived token; the token controller fills in data.token and data.ca.crt.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: gha-fineract-deployer-token
+  namespace: fused
+  annotations:
+    kubernetes.io/service-account.name: gha-fineract-deployer
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gha-fineract-deployer
+  namespace: fused
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch]
+  # promote patches deploy/fineract (image, env source, command); the canary is CI's own object
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [fineract, fineract-canary]
+    verbs: [patch, update]
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [fineract-canary]
+    verbs: [delete]
+  # create cannot be limited by resourceNames (only fineract-canary is ever created)
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [create]
+  # kubectl rollout status / undo
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [controllerrevisions]
+    verbs: [get, list]
+  # The runtime env, rendered from secrets-manager fineract-live
+  - apiGroups: ['']
+    resources: [secrets]
+    resourceNames: [fineract-env]
+    verbs: [get, patch, update]
+  - apiGroups: ['']
+    resources: [secrets]
+    verbs: [create]
+  - apiGroups: ['']
+    resources: [pods, events]
+    verbs: [get, list, watch]
+  - apiGroups: ['']
+    resources: [pods/log]
+    verbs: [get]
+  # health checks through the API server service proxy (https port 8443)
+  - apiGroups: ['']
+    resources: [services]
+    resourceNames: [fineract, fineract-canary]
+    verbs: [get]
+  - apiGroups: ['']
+    resources: [services/proxy]
+    resourceNames: [fineract, 'https:fineract:https', fineract-canary, 'https:fineract-canary:https']
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gha-fineract-deployer
+  namespace: fused
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gha-fineract-deployer
+subjects:
+  - kind: ServiceAccount
+    name: gha-fineract-deployer
+    namespace: fused
