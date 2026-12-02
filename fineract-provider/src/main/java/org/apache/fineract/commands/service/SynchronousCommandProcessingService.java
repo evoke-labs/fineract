@@ -75,6 +75,7 @@ public class SynchronousCommandProcessingService implements CommandProcessingSer
             final boolean isApprovedByChecker, final boolean makerIsChecker) {
 
         final boolean rollbackTransaction = this.configurationDomainService.isMakerCheckerEnabledForTask(wrapper.taskPermissionName());
+        final boolean bypassMakerChecker = ThreadLocalContextUtil.isBypassMakerChecker();
 
         final NewCommandSourceHandler handler = findCommandHandler(wrapper);
 
@@ -102,7 +103,7 @@ public class SynchronousCommandProcessingService implements CommandProcessingSer
                 result.getSavingsId(), result.getProductId(), result.getTransactionId());
 
         String changesOnlyJson = null;
-        boolean rollBack = (rollbackTransaction || result.isRollbackTransaction()) && !isApprovedByChecker ;
+        boolean rollBack = (rollbackTransaction || result.isRollbackTransaction()) && !isApprovedByChecker && !bypassMakerChecker;
         if (result.hasChanges() && !rollBack) {
             changesOnlyJson = this.toApiJsonSerializer.serializeResult(result.getChanges());
             commandSourceResult.updateJsonTo(changesOnlyJson);
@@ -116,7 +117,7 @@ public class SynchronousCommandProcessingService implements CommandProcessingSer
             this.commandSourceRepository.save(commandSourceResult);
         }
 
-        if ((rollbackTransaction || result.isRollbackTransaction()) && !isApprovedByChecker) {
+        if ((rollbackTransaction || result.isRollbackTransaction()) && !isApprovedByChecker && !bypassMakerChecker) {
             /*
              * JournalEntry will generate a new transactionId every time.
              * Updating the transactionId with old transactionId, because as

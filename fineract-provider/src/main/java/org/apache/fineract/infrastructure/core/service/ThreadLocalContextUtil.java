@@ -34,7 +34,9 @@ public class ThreadLocalContextUtil {
     private static final ThreadLocal<FineractPlatformTenant> tenantcontext = new ThreadLocal<>();
     
     private static final ThreadLocal<String> authTokenContext = new ThreadLocal<>();
-    
+
+    private static final ThreadLocal<Boolean> bypassMakerCheckerContext = new ThreadLocal<>();
+
     public static void setTenant(final FineractPlatformTenant tenant) {
         Assert.notNull(tenant, "tenant cannot be null");
         tenantcontext.set(tenant);
@@ -90,6 +92,18 @@ public class ThreadLocalContextUtil {
 
     public static String getAuthToken() {
         return authTokenContext.get();
+    }
+
+    public static void setBypassMakerChecker(final boolean bypassMakerChecker) {
+        bypassMakerCheckerContext.set(bypassMakerChecker);
+    }
+
+    public static boolean isBypassMakerChecker() {
+        return Boolean.TRUE.equals(bypassMakerCheckerContext.get());
+    }
+
+    public static void clearBypassMakerChecker() {
+        bypassMakerCheckerContext.remove();
     }
 
 }
