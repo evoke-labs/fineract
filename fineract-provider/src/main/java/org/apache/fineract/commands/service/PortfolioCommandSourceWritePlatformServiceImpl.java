@@ -85,6 +85,9 @@ public class PortfolioCommandSourceWritePlatformServiceImpl implements Portfolio
 //            // permission to perform specific task.
         this.context.authenticatedUser(wrapper).validateHasPermissionTo(wrapper.getTaskPermissionName());
 //        }
+        if (ThreadLocalContextUtil.isBypassMakerChecker()) {
+            this.context.authenticatedUser(wrapper).validateHasPermissionTo("BYPASS_MAKER_CHECKER");
+        }
         validateIsUpdateAllowed();
 
         final String json = wrapper.getJson();

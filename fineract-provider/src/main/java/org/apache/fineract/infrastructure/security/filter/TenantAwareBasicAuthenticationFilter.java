@@ -79,6 +79,7 @@ public class TenantAwareBasicAuthenticationFilter extends BasicAuthenticationFil
     private final CacheWritePlatformService cacheWritePlatformService;
 
     private final String tenantRequestHeader = "Fineract-Platform-TenantId";
+    private final String bypassMakerCheckerHeader = "Fineract-Bypass-Maker-Checker";
     private final boolean exceptionIfHeaderMissing = true;
 
     @Autowired
@@ -133,6 +134,8 @@ public class TenantAwareBasicAuthenticationFilter extends BasicAuthenticationFil
                 if (authToken != null && authToken.startsWith("Basic ")) {
                     ThreadLocalContextUtil.setAuthToken(authToken.replaceFirst("Basic ", ""));
                 }
+
+                ThreadLocalContextUtil.setBypassMakerChecker(Boolean.parseBoolean(request.getHeader(this.bypassMakerCheckerHeader)));
 
                 if (!firstRequestProcessed) {
                     final String baseUrl = request.getRequestURL().toString().replace(request.getPathInfo(), "/");
