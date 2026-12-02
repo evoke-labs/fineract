@@ -31,7 +31,9 @@ ROLLOUT_TIMEOUT=${ROLLOUT_TIMEOUT:-15m}
 KUBECTL=${KUBECTL:-kubectl}
 REVISION=${GITHUB_SHA:-unknown}
 HEALTH_PATH='/fineract-provider/api/v1/evoke/health?tenantIdentifier=default'
-FLYWAY_RE='FlywayException|Migration of schema|failed migration'
+# Real failures only. Flyway 2.1 with outOfOrder=true logs "outOfOrder mode is active. Migration of schema ...
+# may not be reproducible" and "No failed migration detected" on every healthy start, so those must not match.
+FLYWAY_RE='FlywayException|Migration of schema .* failed|contains a failed (future )?migration|Skipping schema upgrade for tenant'
 OOM_RE='OutOfMemoryError'
 # exec: the JVM becomes PID 1 and gets SIGTERM directly. Same flags as the hand-made command it
 # replaces; the rest (heap, GC, -D flags) comes from JAVA_OPTS in secrets-manager.
@@ -226,7 +228,10 @@ start=$SECONDS
 while :; do
   sleep 10 & wait $!
   logs=$(canary_logs)
-  grep -Eq "$FLYWAY_RE" <<<"$logs" && rollback "Flyway error in the canary log"
+  if grep -Eq "$FLYWAY_RE" <<<"$logs"; then
+    grep -E "$FLYWAY_RE" <<<"$logs" | head -n 5 | cut -c1-400
+    rollback "Flyway error in the canary log"
+  fi
   grep -Eq "$OOM_RE" <<<"$logs" && rollback "OutOfMemoryError in the canary log"
   pods=$(k get pods -l "app=$APP,track=canary" -o json)
   waiting=$(jq -r '[.items[].status.containerStatuses[]?.state.waiting.reason // empty] | join(",")' <<<"$pods")
