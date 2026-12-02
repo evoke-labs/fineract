@@ -88,3 +88,30 @@ Optional variables: `FINERACT_BASE_IMAGE`, `OREL_FINERACT_BAKE_SECONDS`, `OREL_F
 
 The pull secret `ghcr-pull` must be able to read `ghcr.io/evoke-labs/fineract` (the package is created by the
 first push and linked to this repo).
+
+## Staging
+
+Pushes to `fli-staging` run `.github/workflows/deploy-orel-staging.yml`: the same jar build, image
+and `ci/k3s/canary-deploy.sh` as fli-live, against the single-node staging k3s on fli-stg-orel
+(172.16.213.1, built 2026-12-02). A manual run takes `mode=dry-run|deploy`. There is no
+auto-deploy switch: a push to fli-staging deploys.
+
+| Setting | fli-live | fli-staging |
+| --- | --- | --- |
+| Workflow | `deploy-orel-live.yml` | `deploy-orel-staging.yml` |
+| GitHub environment | `k3s-orel` | `k3s-orel-staging` (branch `fli-staging` only) |
+| secrets-manager env | `fineract-live` | `fineract-staging` |
+| Image tags | `fli-live-<sha7>` | `fli-staging-<sha7>` |
+| k3s API path | runner → fli-bastion → k3s1/k3s2:6443 | runner → fli-bastion → fli-stg-orel:22 → 127.0.0.1:6443 |
+| Canary bake | 300 s | 60 s (`STG_FINERACT_BAKE_SECONDS`) |
+| Public URL | orel-fr.fused.lk | stg-fr.fused.lk |
+
+Secrets in `k3s-orel-staging`: `SECRETS_MANAGER_API_KEY` (key for `fineract-staging`),
+`ECR_PULL_AWS_ACCESS_KEY_ID` / `ECR_PULL_AWS_SECRET_ACCESS_KEY` (IAM user `fineract-ci-ecr-pull`,
+its own access key), `STG_SSH_PRIVATE_KEY` (key `gha-fineract-staging-deploy`),
+`STG_SSH_KNOWN_HOSTS` and `STG_KUBECONFIG` (SA `fused/gha-fineract-deployer` on the staging
+cluster, server `https://127.0.0.1:16443`).
+
+Staging differences in the env (`fineract-staging`): the tenant DB is the staging vtgate (single
+PRIMARY tablet), so `EVOKE_VITESS_REPLICA_MODE=false` (`USE @replica` would find no tablet); the
+tenants DB (`SQL_*`) is the staging MySQL directly; heap is smaller (one 15 GB node).

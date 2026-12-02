@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Turns the variables of secrets-manager env fineract-live (JSON from fetch-env.sh) into the Secret
+# Turns the variables of a secrets-manager env (ENV_SLUG, default fineract-live; JSON from fetch-env.sh) into the Secret
 # manifest fused/fineract-env, written to $OUT (0600). Prints key names only.
 #   ENV_JSON  required: the file fetch-env.sh wrote
 #   OUT       required: path of the manifest to write
@@ -34,7 +34,7 @@ bad=$(jq -r 'keys[] | select(test("^[A-Za-z_][A-Za-z0-9_]*$") | not)' "$ENV_JSON
 echo "Keys: $(jq -r 'keys | join(" ")' "$ENV_JSON")"
 
 umask 077
-jq --arg name "$SECRET_NAME" '{
+jq --arg name "$SECRET_NAME" --arg source "secrets-manager ${ENV_SLUG:-fineract-live}" '{
   apiVersion: "v1",
   kind: "Secret",
   type: "Opaque",
@@ -42,7 +42,7 @@ jq --arg name "$SECRET_NAME" '{
     name: $name,
     namespace: "fused",
     labels: { app: "fineract", "app.kubernetes.io/managed-by": "gha-fineract-deploy" },
-    annotations: { "evoke.io/source": "secrets-manager fineract-live" }
+    annotations: { "evoke.io/source": $source }
   },
   stringData: map_values(tostring)
 }' "$ENV_JSON" >"$OUT"
