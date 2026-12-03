@@ -55,7 +55,8 @@ public final class AccrualAccountingDataValidator {
     private final FromJsonHelper fromApiJsonHelper;
 	private static final Set<String> LOAN_PERIODIC_REQUEST_DATA_PARAMETERS = new HashSet<>(
 			Arrays.asList(accrueTillParamName, AccrualAccountingConstants.localeParamName,
-					AccrualAccountingConstants.dateFormatParamName, AccrualAccountingConstants.loanIdParamName));
+					AccrualAccountingConstants.dateFormatParamName, AccrualAccountingConstants.loanIdParamName,
+					AccrualAccountingConstants.postingDateParamName));
 
     @Autowired
     public AccrualAccountingDataValidator(final FromJsonHelper fromApiJsonfromApiJsonHelper) {
@@ -74,6 +75,9 @@ public final class AccrualAccountingDataValidator {
 
         final LocalDate date = this.fromApiJsonHelper.extractLocalDateNamed(accrueTillParamName, element);
         baseDataValidator.reset().parameter(accrueTillParamName).value(date).notNull().validateDateBefore(DateUtils.getLocalDateOfTenant());
+        final LocalDate postingDate = this.fromApiJsonHelper.extractLocalDateNamed(AccrualAccountingConstants.postingDateParamName, element);
+        baseDataValidator.reset().parameter(AccrualAccountingConstants.postingDateParamName).value(postingDate).ignoreIfNull()
+                .validateDateBefore(DateUtils.getLocalDateOfTenant());
 
         throwExceptionIfValidationWarningsExist(dataValidationErrors);
 

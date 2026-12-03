@@ -36,6 +36,7 @@ import static org.apache.fineract.accounting.accrual.api.AccrualAccountingConsta
 import static org.apache.fineract.accounting.accrual.api.AccrualAccountingConstants.PERIODIC_ACCRUAL_ACCOUNTING_RESOURCE_NAME;
 import static org.apache.fineract.accounting.accrual.api.AccrualAccountingConstants.accrueTillParamName;
 import static org.apache.fineract.accounting.accrual.api.AccrualAccountingConstants.loanIdParamName;
+import static org.apache.fineract.accounting.accrual.api.AccrualAccountingConstants.postingDateParamName;
 
 @Service
 public class AccrualAccountingWritePlatformServiceImpl implements AccrualAccountingWritePlatformService {
@@ -58,11 +59,13 @@ public class AccrualAccountingWritePlatformServiceImpl implements AccrualAccount
             tilldate = LocalDate.now();
         }
         Long loanId = command.longValueOfParameterNamed(loanIdParamName);
+        // optional: book every backlog installment on this date instead of its own due date
+        LocalDate postingDate = command.localDateValueOfParameterNamed(postingDateParamName);
         String errorlog;
         if (loanId != null) {
-            errorlog = this.loanAccrualPlatformService.addPeriodicAccruals(tilldate, loanId);
+            errorlog = this.loanAccrualPlatformService.addPeriodicAccruals(tilldate, loanId, postingDate);
         } else {
-            errorlog = this.loanAccrualPlatformService.addPeriodicAccruals(tilldate);
+            errorlog = this.loanAccrualPlatformService.addPeriodicAccruals(tilldate, postingDate);
         }
         if (errorlog.length() > 0) {
             final List<ApiParameterError> dataValidationErrors = new ArrayList<>();

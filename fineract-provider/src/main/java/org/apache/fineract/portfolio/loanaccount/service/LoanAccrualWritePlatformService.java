@@ -29,5 +29,8 @@ public interface LoanAccrualWritePlatformService {
 
     void addPeriodicAccruals(LocalDate tilldate, Long loanId, Collection<LoanScheduleAccrualData> loanScheduleAccrualDatas) throws Exception;
 
+    void addPeriodicAccruals(LocalDate tilldate, Long loanId, Collection<LoanScheduleAccrualData> loanScheduleAccrualDatas,
+            LocalDate postingDate) throws Exception;
+
     void addIncomeAndAccrualTransactions(Long loanId) throws Exception;
 }

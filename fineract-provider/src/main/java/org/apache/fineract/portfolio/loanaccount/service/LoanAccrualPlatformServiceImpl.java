@@ -91,13 +91,17 @@ public class LoanAccrualPlatformServiceImpl implements LoanAccrualPlatformServic
     @Override
     @CronTarget(jobName = JobName.ADD_PERIODIC_ACCRUAL_ENTRIES)
     public void addPeriodicAccruals() throws JobExecutionException {
-//        LocalDate tillDate = new LocalDate(2026, 8, 17);
-        addPeriodicAccruals(LocalDate.now());
-//        if (errors.length() > 0) { throw new JobExecutionException(errors); }
+        String errors = addPeriodicAccruals(LocalDate.now());
+        if (errors.length() > 0) { throw new JobExecutionException(errors); }
     }
 
     @Override
     public String addPeriodicAccruals(final LocalDate tilldate) {
+        return addPeriodicAccruals(tilldate, (LocalDate) null);
+    }
+
+    @Override
+    public String addPeriodicAccruals(final LocalDate tilldate, final LocalDate postingDate) {
 
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             this.jdbcTemplate.execute("SET workload = OLAP");
@@ -105,11 +109,16 @@ public class LoanAccrualPlatformServiceImpl implements LoanAccrualPlatformServic
         }
 
         Collection<LoanScheduleAccrualData> loanScheduleAccrualDatas = this.loanReadPlatformService.retrivePeriodicAccrualData(tilldate);
-        return addPeriodicAccruals(tilldate, loanScheduleAccrualDatas);
+        return addPeriodicAccruals(tilldate, loanScheduleAccrualDatas, postingDate);
     }
 
     @Override
     public String addPeriodicAccruals(final LocalDate tilldate, final Long loanId) {
+        return addPeriodicAccruals(tilldate, loanId, null);
+    }
+
+    @Override
+    public String addPeriodicAccruals(final LocalDate tilldate, final Long loanId, final LocalDate postingDate) {
 
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             this.jdbcTemplate.execute("SET workload = OLAP");
@@ -117,11 +126,17 @@ public class LoanAccrualPlatformServiceImpl implements LoanAccrualPlatformServic
         }
 
         Collection<LoanScheduleAccrualData> loanScheduleAccrualDatas = this.loanReadPlatformService.retrivePeriodicAccrualData(tilldate, loanId);
-        return addPeriodicAccruals(tilldate, loanScheduleAccrualDatas);
+        return addPeriodicAccruals(tilldate, loanScheduleAccrualDatas, postingDate);
     }
 
     @Override
     public String addPeriodicAccruals(final LocalDate tilldate, Collection<LoanScheduleAccrualData> loanScheduleAccrualDatas) {
+        return addPeriodicAccruals(tilldate, loanScheduleAccrualDatas, null);
+    }
+
+    @Override
+    public String addPeriodicAccruals(final LocalDate tilldate, Collection<LoanScheduleAccrualData> loanScheduleAccrualDatas,
+            final LocalDate postingDate) {
         StringBuilder sb = new StringBuilder();
         Map<Long, Collection<LoanScheduleAccrualData>> loanDataMap = new HashMap<>();
         for (final LoanScheduleAccrualData accrualData : loanScheduleAccrualDatas) {
@@ -165,17 +180,17 @@ public class LoanAccrualPlatformServiceImpl implements LoanAccrualPlatformServic
                 try {
                     int current = pos.getAndIncrement();
                     System.out.println("Processing " + current + "/" + loanDataMap.size());
-                    loanAccrualWritePlatformService.addPeriodicAccruals(tilldate, entry.getKey(), entry.getValue());
+                    loanAccrualWritePlatformService.addPeriodicAccruals(tilldate, entry.getKey(), entry.getValue(), postingDate);
                 } catch (Exception e) {
-                    System.out.print(e);
-//                    Throwable real = (e.getCause() != null) ? e.getCause() : e;
-//                    synchronized (sb) {
-//                        sb.append("failed to add accrual transaction for loan ")
-//                                .append(entry.getKey())
-//                                .append(" with message ")
-//                                .append(real.getMessage())
-//                                .append('\n');
-//                    }
+                    Throwable real = (e.getCause() != null) ? e.getCause() : e;
+                    System.err.println("Periodic accrual failed for loan " + entry.getKey() + ": " + real);
+                    synchronized (sb) {
+                        sb.append("failed to add accrual transaction for loan ")
+                                .append(entry.getKey())
+                                .append(" with message ")
+                                .append(real.getMessage())
+                                .append('\n');
+                    }
                 } finally {
                     ThreadLocalContextUtil.clearTenant();
                     if (originalTenant != null) {
