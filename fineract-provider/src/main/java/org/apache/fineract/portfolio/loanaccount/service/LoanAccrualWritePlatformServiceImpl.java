@@ -139,8 +139,11 @@ public class LoanAccrualWritePlatformServiceImpl implements LoanAccrualWritePlat
                 updateInterestIncome(accrualData, loanWaiverTansactionData, loanWaiverScheduleData, tilldate);
                 // GL entries of backlog installments are dated postingDate (capped at tilldate) when one is given; the loan
                 // transaction keeps the installment due date so Loan.applyPeriodicAccruals keeps attributing it correctly
+                // Catch-up: when a postingDate is supplied, every backlog installment is booked ON postingDate
+                // (capped at tilldate) - both the loan transaction and the GL entries - regardless of its due date,
+                // while accrued_till still advances to the installment due date so the daily job resumes normally after.
                 LocalDate journalDate = accrualData.getDueDateAsLocaldate();
-                if (postingDate != null && journalDate.isBefore(postingDate)) {
+                if (postingDate != null) {
                     journalDate = postingDate.isAfter(tilldate) ? tilldate : postingDate;
                 }
                 addAccrualAccounting(accrualData, journalDate);
@@ -223,7 +226,7 @@ public class LoanAccrualWritePlatformServiceImpl implements LoanAccrualWritePlat
         }
         if (amount.compareTo(BigDecimal.ZERO) == 1) {
             addAccrualAccounting(accrualData, amount, interestportion, totalAccInterest, feeportion, totalAccFee, penaltyportion,
-                    totalAccPenalty, tilldate, tilldate);
+                    totalAccPenalty, tilldate, tilldate, tilldate);
         }
     }
 
@@ -279,17 +282,17 @@ public class LoanAccrualWritePlatformServiceImpl implements LoanAccrualWritePlat
         }
         if (amount.compareTo(BigDecimal.ZERO) == 1) {
             addAccrualAccounting(scheduleAccrualData, amount, interestportion, totalAccInterest, feeportion, totalAccFee, penaltyportion,
-                    totalAccPenalty, scheduleAccrualData.getDueDateAsLocaldate(), journalDate);
+                    totalAccPenalty, journalDate, scheduleAccrualData.getDueDateAsLocaldate(), journalDate);
         }
     }
 
     private void addAccrualAccounting(LoanScheduleAccrualData scheduleAccrualData, BigDecimal amount, BigDecimal interestportion,
             BigDecimal totalAccInterest, BigDecimal feeportion, BigDecimal totalAccFee, BigDecimal penaltyportion,
-            BigDecimal totalAccPenalty, final LocalDate accruedTill, final LocalDate journalDate) throws DataAccessException {
+            BigDecimal totalAccPenalty, final LocalDate transactionDate, final LocalDate accruedTill, final LocalDate journalDate) throws DataAccessException {
         String transactionSql = "INSERT INTO m_loan_transaction  (loan_id,office_id,is_reversed,transaction_type_enum,transaction_date,amount,interest_portion_derived,"
                 + "fee_charges_portion_derived,penalty_charges_portion_derived, submitted_on_date) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?)";
         this.jdbcTemplate.update(transactionSql, scheduleAccrualData.getLoanId(), scheduleAccrualData.getOfficeId(),
-                LoanTransactionType.ACCRUAL.getValue(), accruedTill.toDate(), amount, interestportion, feeportion, penaltyportion,
+                LoanTransactionType.ACCRUAL.getValue(), transactionDate.toDate(), amount, interestportion, feeportion, penaltyportion,
                 DateUtils.getDateOfTenant());
         @SuppressWarnings("deprecation")
         final Long transactonId = this.jdbcTemplate.queryForLong("SELECT LAST_INSERT_ID()");
