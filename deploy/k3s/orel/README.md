@@ -40,6 +40,23 @@ push to fli-live
    a down node does not block rescheduling). Rolling update (maxSurge 1 / maxUnavailable 0, as set on the Deployment). A failed
    rollout runs `kubectl rollout undo`.
 6. The canary is deleted.
+7. **Scheduler pod.** deploy/fineract-jobs gets the same image and env-sha (it keeps its own command and labels)
+   and restarts (`Recreate`, ~20 s with no scheduler). A failed rollout runs `kubectl rollout undo` and fails the
+   run. Skipped, with a warning, if deploy/fineract-jobs does not exist.
+
+## Scheduled jobs (deploy/fineract-jobs)
+
+Fineract's Quartz jobs (table `job`, history `job_run_history`) run ONLY in deploy/fineract-jobs
+([fineract-jobs.yaml](fineract-jobs.yaml)): the web pods start with `-DEvokeDisableScheduler` (in `JAVA_OPTS`), and
+the jobs pod strips that flag at startup. Rules:
+- exactly **one** replica, strategy `Recreate`: two schedulers would run every job twice (double penalties, interest);
+- label `app=fineract-jobs`, never `app=fineract`, so Service fineract (orel-fr, NodePort 30201) sends it no requests;
+- the same `hostAliases` as deploy/fineract (the tenant DB host `orel-gate.vtc.fused.lk` only resolves through them).
+
+At startup Fineract builds fresh cron triggers and clears the misfire flags, so nothing runs at once and missed runs
+are NOT caught up: each job waits for its next time. "Run job" in the admin UI still works from a web pod (it
+starts a one-off scheduler there); changing a job's cron or active flag only takes effect after the jobs pod restarts.
+Until 2026-12-04 no pod ran the scheduler on Orel (last run 2026-11-29 05:00 on the old servers).
 
 The first promote also moves deploy/fineract from its hand-made env (literals + secret `fineract-db`) to
 `envFrom: fineract-env`. Same 12 variables and the same JVM flags (`JAVA_OPTS`), checked on 2026-12-02.
@@ -71,6 +88,8 @@ until that row is removed. **Do not restart the stable pods.** The pipeline neve
 ssh k3s1 'kubectl apply -f -' < deploy/k3s/orel/rbac.yaml
 # health-check Service for the canary (selector app=fineract,track=canary, https 8443)
 ssh k3s1 'kubectl apply -f -' < deploy/k3s/orel/fineract-canary-service.yaml
+# scheduler-only pod (CI then keeps its image current)
+ssh k3s1 'kubectl apply -f -' < deploy/k3s/orel/fineract-jobs.yaml
 ```
 
 GitHub environment **`k3s-orel`** on evoke-labs/fineract (deployment branch `fli-live` only):

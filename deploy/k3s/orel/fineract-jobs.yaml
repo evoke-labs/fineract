@@ -1,0 +1,55 @@
+# Fineract scheduler-only pod (Orel live): the ONLY pod that runs Fineract's Quartz jobs (the web pods start
+# with -DEvokeDisableScheduler). Applied once by a cluster admin; CI (canary-deploy.sh step 6) then moves its
+# image with each release, so the image below is only the first one.
+# - label app: fineract-jobs (NOT app: fineract): Service fineract / NodePort 30201 never sends it requests
+# - replicas 1 + strategy Recreate: never two schedulers (two = every job runs twice, e.g. double penalties)
+# - same image, Secret fineract-env, JVM options and DB host aliases as the web pods, minus -DEvokeDisableScheduler
+# - at startup Fineract makes fresh cron triggers: nothing runs at once, each job waits for its next time
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fineract-jobs
+  namespace: fused
+  labels: {app: fineract-jobs}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: fineract-jobs}
+  template:
+    metadata:
+      labels: {app: fineract-jobs}
+    spec:
+      # same DB host names as the web pods (orel-gate = vtgate Service; the rest = fli-pri-orel)
+      hostAliases:
+      - ip: 172.16.218.8
+        hostnames: [gate.vtc.fused.lk, rpt-gate.vtc.fused.lk, oltp-replica-gate.vtc.fused.lk, prm-vpc.vtc.fused.lk]
+      - ip: 10.43.54.36
+        hostnames: [orel-gate.vtc.fused.lk]
+      imagePullSecrets: [{name: ghcr-pull}]
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - {key: kubernetes.io/hostname, operator: In, values: [k3s-0003]}
+      containers:
+      - name: fineract
+        image: ghcr.io/evoke-labs/fineract@sha256:2be49453a9f100e301fbc1758a68dd400844dbaed9e0b50adb1632fec292b455
+        command: [sh, -c]
+        args:
+        - >-
+          JAVA_OPTS=$(echo "$JAVA_OPTS" | sed 's/-DEvokeDisableScheduler[^ ]*//g');
+          exec java $JAVA_OPTS -Dfineract.datasource.port=$SQL_PORT -Dfineract.datasource.host=$SQL_HOST
+          -Dfineract.datasource.username=$SQL_USER -Dfineract.datasource.password=$SQL_PASS -jar fineract-provider.jar
+        envFrom: [{secretRef: {name: fineract-env}}]
+        ports: [{containerPort: 8200, protocol: TCP}]
+        resources:
+          requests: {cpu: "2", memory: 3Gi}
+          limits: {memory: 4Gi}
+        readinessProbe:
+          tcpSocket: {port: 8200}
+          initialDelaySeconds: 20
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
