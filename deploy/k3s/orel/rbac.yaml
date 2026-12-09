@@ -83,3 +83,30 @@ subjects:
   - kind: ServiceAccount
     name: gha-fineract-deployer
     namespace: fused
+---
+# Added 2026-12-04 as its own Role (the one above is left as applied): CI moves the scheduler-only pod
+# deploy/fineract-jobs to each new image after the promote (canary-deploy.sh step 6).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gha-fineract-deployer-jobs
+  namespace: fused
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [fineract-jobs]
+    verbs: [patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gha-fineract-deployer-jobs
+  namespace: fused
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gha-fineract-deployer-jobs
+subjects:
+  - kind: ServiceAccount
+    name: gha-fineract-deployer
+    namespace: fused

@@ -2,7 +2,11 @@
 # Canary deploy of Fineract to the Orel k3s cluster (namespace fused). Design: deploy/k3s/orel/README.md
 #
 #   preflight -> Secret fineract-env -> canary (1 pod) -> bake -> promote deploy/fineract -> health
-#   -> delete canary.            Any failure before promote: delete the canary, stable is untouched.
+#   -> delete canary -> scheduler pod.  Any failure before promote: delete the canary, stable is untouched.
+#
+# deploy/fineract-jobs (deploy/k3s/orel/fineract-jobs.yaml) is the only pod that runs Fineract's Quartz jobs
+# (the web pods have -DEvokeDisableScheduler). It gets no traffic (label app=fineract-jobs), so it simply
+# follows stable to the new image and env after the promote. Skipped when it does not exist.
 #
 # The canary pod carries the label app=fineract, so the existing Service fineract (and therefore the
 # orel-fr.fused.lk route) sends it a share of real traffic (1 of 3 pods) with no routing change. Its
@@ -22,6 +26,7 @@ NAMESPACE=${NAMESPACE:-fused}
 APP=fineract
 CONTAINER=fineract
 CANARY=fineract-canary
+JOBS=fineract-jobs
 SECRET_NAME=fineract-env
 PULL_SECRET=${PULL_SECRET:-ghcr-pull}
 BAKE_SECONDS=${BAKE_SECONDS:-300}
@@ -191,6 +196,19 @@ promote_patch() {
     ]'
 }
 
+# The scheduler pod keeps its own command (it strips -DEvokeDisableScheduler from JAVA_OPTS) and labels;
+# only the image and the env-sha/revision annotations (restart on a Secret change) follow stable.
+jobs_exists() { [[ -n $(k get deployment "$JOBS" --ignore-not-found -o name) ]]; }
+jobs_patch() {
+  jq -nc --arg name "$CONTAINER" --arg image "$IMAGE" --arg sha "$ENV_SHA" --arg rev "$REVISION" \
+    --arg cause "gha-fineract-deploy $REVISION $IMAGE" '[
+      {op: "test", path: "/spec/template/spec/containers/0/name", value: $name},
+      {op: "replace", path: "/spec/template/spec/containers/0/image", value: $image},
+      {op: "add", path: "/spec/template/metadata/annotations", value: {"evoke.io/env-sha": $sha, "evoke.io/revision": $rev}},
+      {op: "add", path: "/metadata/annotations/kubernetes.io~1change-cause", value: $cause}
+    ]'
+}
+
 # --- Dry run: validate every write server-side, persist nothing ---------------------------------
 if [[ $DRY_RUN == 1 ]]; then
   k apply "${DRY[@]}" -f - <"$SECRET_MANIFEST" >/dev/null
@@ -203,6 +221,12 @@ if [[ $DRY_RUN == 1 ]]; then
   log "DRY RUN: canary deployment/$CANARY accepted"
   k patch deployment "$APP" "${DRY[@]}" --type=json -p "$(promote_patch)" >/dev/null
   log "DRY RUN: promote patch on deployment/$APP accepted"
+  if jobs_exists; then
+    k patch deployment "$JOBS" "${DRY[@]}" --type=json -p "$(jobs_patch)" >/dev/null
+    log "DRY RUN: image patch on deployment/$JOBS accepted"
+  else
+    log "DRY RUN: deployment/$JOBS not found; the scheduler step would be skipped"
+  fi
   if ((setup_missing)); then
     summary "dry run failed: one-time setup missing (nothing changed)"
     echo "::error::DRY RUN: one-time setup is missing (see errors above); nothing was changed" >&2
@@ -292,4 +316,19 @@ mark "stable promoted"
 trap - EXIT INT TERM
 k delete deployment "$CANARY" --ignore-not-found --wait=false
 log "promoted $IMAGE; canary deleted"
+
+# --- 6. Scheduler pod (Recreate: never two schedulers, so jobs pause for the ~20 s restart) --------
+if jobs_exists; then
+  log "moving deployment/$JOBS to $IMAGE"
+  k patch deployment "$JOBS" --type=json -p "$(jobs_patch)"
+  if ! k rollout status "deployment/$JOBS" --timeout="$ROLLOUT_TIMEOUT"; then
+    k rollout undo "deployment/$JOBS" || echo "::error::kubectl rollout undo deployment/$JOBS failed"
+    echo "::error::deployment/$JOBS did not become ready on $IMAGE and was rolled back; Fineract jobs run the previous image until fixed" >&2
+    summary "promoted, but scheduler pod $JOBS failed and was rolled back"
+    exit 1
+  fi
+  mark "scheduler updated"
+else
+  echo "::warning::deployment/$JOBS not found: no pod runs Fineract's scheduled jobs (deploy/k3s/orel/fineract-jobs.yaml)"
+fi
 summary "promoted"
