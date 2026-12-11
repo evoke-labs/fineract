@@ -30,6 +30,8 @@ public interface LoanAccrualPlatformService {
 
     String addPeriodicAccruals(LocalDate tilldate, Long loanId);
 
+    String addPeriodicAccrualsForLoans(LocalDate tilldate, Collection<Long> loanIds);
+
     String addPeriodicAccruals(LocalDate tilldate, Collection<LoanScheduleAccrualData> loanScheduleAccrualDatas);
 
     String addPeriodicAccruals(LocalDate tilldate, LocalDate postingDate);
@@ -40,7 +42,11 @@ public interface LoanAccrualPlatformService {
 
     void addAccrualAccounting() throws JobExecutionException;
 
+    void addAccrualAccounting(Collection<Long> loanIds) throws JobExecutionException;
+
     void addPeriodicAccruals() throws JobExecutionException;
+
+    void addPeriodicAccruals(Collection<Long> loanIds) throws JobExecutionException;
     void addPeriodicAccrualsForLoansWithIncomePostedAsTransactions() throws JobExecutionException;
 
 }

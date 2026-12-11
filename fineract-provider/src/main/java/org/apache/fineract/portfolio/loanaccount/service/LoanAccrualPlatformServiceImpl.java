@@ -60,7 +60,12 @@ public class LoanAccrualPlatformServiceImpl implements LoanAccrualPlatformServic
     @Override
     @CronTarget(jobName = JobName.ADD_ACCRUAL_ENTRIES)
     public void addAccrualAccounting() throws JobExecutionException {
-        Collection<LoanScheduleAccrualData> loanScheduleAccrualDatas = this.loanReadPlatformService.retriveScheduleAccrualData();
+        addAccrualAccounting(null);
+    }
+
+    @Override
+    public void addAccrualAccounting(final Collection<Long> loanIds) throws JobExecutionException {
+        Collection<LoanScheduleAccrualData> loanScheduleAccrualDatas = this.loanReadPlatformService.retriveScheduleAccrualData(loanIds);
         StringBuilder sb = new StringBuilder();
         Map<Long, Collection<LoanScheduleAccrualData>> loanDataMap = new HashMap<>();
         for (final LoanScheduleAccrualData accrualData : loanScheduleAccrualDatas) {
@@ -96,6 +101,11 @@ public class LoanAccrualPlatformServiceImpl implements LoanAccrualPlatformServic
     }
 
     @Override
+    public void addPeriodicAccruals(final Collection<Long> loanIds) throws JobExecutionException {
+        addPeriodicAccrualsForLoans(LocalDate.now(), loanIds);
+    }
+
+    @Override
     public String addPeriodicAccruals(final LocalDate tilldate) {
         return addPeriodicAccruals(tilldate, (LocalDate) null);
     }
@@ -119,13 +129,22 @@ public class LoanAccrualPlatformServiceImpl implements LoanAccrualPlatformServic
 
     @Override
     public String addPeriodicAccruals(final LocalDate tilldate, final Long loanId, final LocalDate postingDate) {
+        return addPeriodicAccrualsForLoans(tilldate, loanId != null ? java.util.Collections.singletonList(loanId) : null, postingDate);
+    }
+
+    @Override
+    public String addPeriodicAccrualsForLoans(final LocalDate tilldate, final Collection<Long> loanIds) {
+        return addPeriodicAccrualsForLoans(tilldate, loanIds, null);
+    }
+
+    private String addPeriodicAccrualsForLoans(final LocalDate tilldate, final Collection<Long> loanIds, final LocalDate postingDate) {
 
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             this.jdbcTemplate.execute("SET workload = OLAP");
             jdbcTemplate.execute("USE @primary");
         }
 
-        Collection<LoanScheduleAccrualData> loanScheduleAccrualDatas = this.loanReadPlatformService.retrivePeriodicAccrualData(tilldate, loanId);
+        Collection<LoanScheduleAccrualData> loanScheduleAccrualDatas = this.loanReadPlatformService.retrivePeriodicAccrualData(tilldate, loanIds);
         return addPeriodicAccruals(tilldate, loanScheduleAccrualDatas, postingDate);
     }
 
