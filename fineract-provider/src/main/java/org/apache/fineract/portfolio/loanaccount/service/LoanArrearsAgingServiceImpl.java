@@ -22,6 +22,7 @@ import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +39,7 @@ import org.apache.fineract.portfolio.common.BusinessEventNotificationConstants.B
 import org.apache.fineract.portfolio.common.service.BusinessEventListner;
 import org.apache.fineract.portfolio.common.service.BusinessEventNotifierService;
 import org.apache.fineract.portfolio.loanaccount.domain.Loan;
+import org.apache.fineract.portfolio.loanaccount.domain.LoanRepositoryWrapper;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanCharge;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanRepaymentScheduleInstallment;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanSummary;
@@ -61,13 +63,16 @@ public class LoanArrearsAgingServiceImpl implements LoanArrearsAgingService, Bus
 
     private final static Logger logger = LoggerFactory.getLogger(ScheduledJobRunnerServiceImpl.class);
     private final BusinessEventNotifierService businessEventNotifierService;
+    private final LoanRepositoryWrapper loanRepositoryWrapper;
     private final DateTimeFormatter formatter = DateTimeFormat.forPattern("yyyy-MM-dd");
     private final JdbcTemplate jdbcTemplate;
 
     @Autowired
-    public LoanArrearsAgingServiceImpl(final RoutingDataSource dataSource, final BusinessEventNotifierService businessEventNotifierService) {
+    public LoanArrearsAgingServiceImpl(final RoutingDataSource dataSource, final BusinessEventNotifierService businessEventNotifierService,
+            final LoanRepositoryWrapper loanRepositoryWrapper) {
         this.jdbcTemplate = new JdbcTemplate(dataSource);
         this.businessEventNotifierService = businessEventNotifierService;
+        this.loanRepositoryWrapper = loanRepositoryWrapper;
     }
 
     @PostConstruct
@@ -84,6 +89,27 @@ public class LoanArrearsAgingServiceImpl implements LoanArrearsAgingService, Bus
         this.businessEventNotifierService.addBusinessEventPostListners(BUSINESS_EVENTS.LOAN_APPLY_OVERDUE_CHARGE, this);
         this.businessEventNotifierService.addBusinessEventPostListners(BUSINESS_EVENTS.LOAN_DISBURSAL, new DisbursementEventListner());
         this.businessEventNotifierService.addBusinessEventPostListners(BUSINESS_EVENTS.LOAN_FORECLOSURE, this);
+    }
+
+    @Transactional
+    @Override
+    public void updateLoanArrearsAgeingDetails(final Collection<Long> loanIds) {
+        if (loanIds == null || loanIds.isEmpty()) {
+            return;
+        }
+        if (ThreadLocalContextUtil.getVTReplicaMode()) {
+            this.jdbcTemplate.execute("SET workload = OLAP");
+            jdbcTemplate.execute("USE @primary");
+        }
+        for (final Long loanId : loanIds) {
+            final Loan loan = this.loanRepositoryWrapper.findOneWithNotFoundDetection(loanId, true);
+            if (loan.isOpen() && loan.repaymentScheduleDetail().isInterestRecalculationEnabled()
+                    && loan.loanProduct().isArrearsBasedOnOriginalSchedule()) {
+                updateLoanArrearsAgeingDetailsWithOriginalSchedule(loan);
+            } else {
+                updateLoanArrearsAgeingDetails(loan);
+            }
+        }
     }
 
     @Transactional
@@ -119,12 +145,12 @@ public class LoanArrearsAgingServiceImpl implements LoanArrearsAgingService, Bus
         updateSqlBuilder.append("MIN(mr.duedate) as overdue_since_date_derived ");
         updateSqlBuilder.append(" FROM m_loan ml ");
         updateSqlBuilder.append(" INNER JOIN m_loan_repayment_schedule mr on mr.loan_id = ml.id ");
-        updateSqlBuilder.append(" LEFT JOIN l_yard_loan_freeze yf ON yf.loan_id = ml.id AND yf.status = 'FROZEN' ");
         updateSqlBuilder.append(" left join m_product_loan_recalculation_details prd on prd.product_id = ml.product_id ");
         updateSqlBuilder.append(" WHERE ml.loan_status_id = 300 "); // active
         updateSqlBuilder.append(" and mr.completed_derived is false ");
         updateSqlBuilder.append(" and mr.duedate < SUBDATE(CURDATE(),INTERVAL  ifnull(ml.grace_on_arrears_ageing,0) day) ");
-        updateSqlBuilder.append(" and (yf.id IS NULL OR mr.duedate <= yf.yard_date) ");
+        updateSqlBuilder.append(
+                " and not exists (select 1 from l_yard_loan_freeze yf where yf.loan_id = ml.id and yf.status = 'FROZEN' and mr.duedate > yf.yard_date) ");
         updateSqlBuilder.append(" and (prd.arrears_based_on_original_schedule = 0 or prd.arrears_based_on_original_schedule is null) ");
         updateSqlBuilder.append(" GROUP BY ml.id");
         updateSqlBuilder.append(" ON DUPLICATE KEY UPDATE");
@@ -164,6 +190,9 @@ public class LoanArrearsAgingServiceImpl implements LoanArrearsAgingService, Bus
                 String deletestatement = "DELETE FROM `m_loan_arrears_aging` WHERE  `loan_id`=" + loan.getId();
                 this.jdbcTemplate.update(deletestatement);
             }
+        } else {
+            String deletestatement = "DELETE FROM `m_loan_arrears_aging` WHERE  `loan_id`=" + loan.getId();
+            this.jdbcTemplate.update(deletestatement);
         }
     }
 
@@ -187,9 +216,12 @@ public class LoanArrearsAgingServiceImpl implements LoanArrearsAgingService, Bus
         BigDecimal interestOverdue = BigDecimal.ZERO;
         BigDecimal feeOverdue = BigDecimal.ZERO;
         BigDecimal penaltyOverdue = BigDecimal.ZERO;
-        LocalDate overDueSince = LocalDate.now();
+        LocalDate today = LocalDate.now();
+        LocalDate overDueSince = today;
+        LocalDate frozenYardDate = getFrozenYardDate(loan.getId());
         for (LoanRepaymentScheduleInstallment installment : installments) {
-            if (installment.getDueDate().isBefore(LocalDate.now())) {
+            if (installment.getDueDate().isBefore(today)
+                    && (frozenYardDate == null || !installment.getDueDate().isAfter(frozenYardDate))) {
                 principalOverdue = principalOverdue.add(installment.getPrincipalOutstanding(loan.getCurrency()).getAmount());
                 interestOverdue = interestOverdue.add(installment.getInterestOutstanding(loan.getCurrency()).getAmount());
                 feeOverdue = feeOverdue.add(installment.getFeeChargesOutstanding(loan.getCurrency()).getAmount());
@@ -213,18 +245,24 @@ public class LoanArrearsAgingServiceImpl implements LoanArrearsAgingService, Bus
         return updateSql;
     }
 
+    private LocalDate getFrozenYardDate(final Long loanId) {
+        final java.sql.Date frozenYardDate = this.jdbcTemplate.queryForObject(
+                "select max(yard_date) from l_yard_loan_freeze where loan_id = ? and status = 'FROZEN'", java.sql.Date.class, loanId);
+        return frozenYardDate == null ? null : new LocalDate(frozenYardDate.getTime());
+    }
+
     private List<String> updateLoanArrearsAgeingDetailsWithOriginalSchedule() {
         List<String> insertStatement = new ArrayList<>();
 
         final StringBuilder loanIdentifier = new StringBuilder();
         loanIdentifier.append("select ml.id as loanId FROM m_loan ml  ");
         loanIdentifier.append("INNER JOIN m_loan_repayment_schedule mr on mr.loan_id = ml.id ");
-        loanIdentifier.append("LEFT JOIN l_yard_loan_freeze yf ON yf.loan_id = ml.id AND yf.status = 'FROZEN' ");
         loanIdentifier
                 .append("inner join m_product_loan_recalculation_details prd on prd.product_id = ml.product_id and prd.arrears_based_on_original_schedule = 1  ");
         loanIdentifier.append("WHERE ml.loan_status_id = 300 and mr.completed_derived is false ");
         loanIdentifier.append("and mr.duedate < SUBDATE(CURDATE(),INTERVAL ifnull(ml.grace_on_arrears_ageing,0) day) ");
-        loanIdentifier.append("and (yf.id IS NULL OR mr.duedate <= yf.yard_date) group by ml.id");
+        loanIdentifier.append(
+                "and not exists (select 1 from l_yard_loan_freeze yf where yf.loan_id = ml.id and yf.status = 'FROZEN' and mr.duedate > yf.yard_date) group by ml.id");
         List<Long> loanIds = this.jdbcTemplate.queryForList(loanIdentifier.toString(), Long.class);
         if (!loanIds.isEmpty()) {
             String loanIdsAsString = loanIds.toString();
@@ -430,9 +468,9 @@ public class LoanArrearsAgingServiceImpl implements LoanArrearsAgingService, Bus
             scheduleDetail
                     .append("mr.interest_amount as interestAmount, mr.fee_charges_amount as feeAmount, mr.penalty_charges_amount as penaltyAmount  ");
             scheduleDetail.append("from m_loan ml  INNER JOIN m_loan_repayment_schedule_history mr on mr.loan_id = ml.id ");
-            scheduleDetail.append("LEFT JOIN l_yard_loan_freeze yf ON yf.loan_id = ml.id AND yf.status = 'FROZEN' ");
             scheduleDetail.append("where mr.duedate  < SUBDATE(CURDATE(),INTERVAL  ifnull(ml.grace_on_arrears_ageing,0) day) and ");
-            scheduleDetail.append("(yf.id IS NULL OR mr.duedate <= yf.yard_date) and ");
+            scheduleDetail.append(
+                    "not exists (select 1 from l_yard_loan_freeze yf where yf.loan_id = ml.id and yf.status = 'FROZEN' and mr.duedate > yf.yard_date) and ");
             scheduleDetail.append("ml.id IN(").append(loanIdsAsString).append(") and  mr.version = (");
             scheduleDetail.append("select max(lrs.version) from m_loan_repayment_schedule_history lrs where mr.loan_id = lrs.loan_id");
             scheduleDetail.append(") order by ml.id,mr.duedate");
