@@ -103,7 +103,7 @@ public class RBILoanRepaymentScheduleTransactionProcessor extends AbstractLoanRe
             final Money principalPortion = Money.zero(currency);
             final Money interestPortion = Money.zero(currency);
             if (loanTransaction.isPenaltyPayment()) {
-                penaltyChargesPortion = currentInstallment.payPenaltyChargesComponent(transactionDate, transactionAmountRemaining);
+                penaltyChargesPortion = payPenalty(currentInstallment, loanTransaction, transactionDate, transactionAmountRemaining);
                 transactionAmountRemaining = transactionAmountRemaining.minus(penaltyChargesPortion);
             } else {
                 feeChargesPortion = currentInstallment.payFeeChargesComponent(transactionDate, transactionAmountRemaining);
@@ -124,7 +124,7 @@ public class RBILoanRepaymentScheduleTransactionProcessor extends AbstractLoanRe
                         .getPenaltyChargesOutstanding(currency).isGreaterThanZero())
                         && (installment.isOverdueOn(loanTransaction.getTransactionDate()) || installment.getInstallmentNumber().equals(
                                 currentInstallmentBasedOnTransactionDate.getInstallmentNumber()))) {
-                    penaltyChargesPortion = installment.payPenaltyChargesComponent(transactionDate, transactionAmountRemaining);
+                    penaltyChargesPortion = payPenalty(installment, loanTransaction, transactionDate, transactionAmountRemaining);
                     transactionAmountRemaining = transactionAmountRemaining.minus(penaltyChargesPortion);
 
                     feeChargesPortion = installment.payFeeChargesComponent(transactionDate, transactionAmountRemaining);
@@ -218,7 +218,7 @@ public class RBILoanRepaymentScheduleTransactionProcessor extends AbstractLoanRe
             transactionAmountRemaining = transactionAmountRemaining.minus(interestPortion);
         } else if (loanTransaction.isChargePayment()) {
             if (loanTransaction.isPenaltyPayment()) {
-                penaltyChargesPortion = currentInstallment.payPenaltyChargesComponent(transactionDate, transactionAmountRemaining);
+                penaltyChargesPortion = payPenalty(currentInstallment, loanTransaction, transactionDate, transactionAmountRemaining);
                 transactionAmountRemaining = transactionAmountRemaining.minus(penaltyChargesPortion);
             } else {
                 feeChargesPortion = currentInstallment.payFeeChargesComponent(transactionDate, transactionAmountRemaining);
@@ -226,7 +226,7 @@ public class RBILoanRepaymentScheduleTransactionProcessor extends AbstractLoanRe
             }
         } else {
 
-            penaltyChargesPortion = currentInstallment.payPenaltyChargesComponent(transactionDate, transactionAmountRemaining);
+            penaltyChargesPortion = payPenalty(currentInstallment, loanTransaction, transactionDate, transactionAmountRemaining);
             transactionAmountRemaining = transactionAmountRemaining.minus(penaltyChargesPortion);
 
             feeChargesPortion = currentInstallment.payFeeChargesComponent(transactionDate, transactionAmountRemaining);

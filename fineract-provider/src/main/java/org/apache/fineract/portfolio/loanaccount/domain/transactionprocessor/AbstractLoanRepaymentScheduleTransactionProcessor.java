@@ -240,6 +240,7 @@ public abstract class AbstractLoanRepaymentScheduleTransactionProcessor implemen
         // to.
         if (loanTransaction.isRepayment() || loanTransaction.isInterestWaiver() || loanTransaction.isRecoveryRepayment()) {
             loanTransaction.resetDerivedComponents();
+            loanTransaction.resetPenaltyBudget();
         }
         Money transactionAmountUnprocessed = processTransaction(loanTransaction, currency, installments, chargeAmountToProcess);
 
@@ -507,6 +508,18 @@ public abstract class AbstractLoanRepaymentScheduleTransactionProcessor implemen
         }
 
         loanTransaction.updateComponentsAndTotal(principalPortion, interestPortion, feeChargesPortion, penaltychargesPortion);
+    }
+
+    /**
+     * Pays penalties of the installment, honouring the per-transaction cap set when the officer deferred part of the
+     * outstanding penalties. Without a deferral this is identical to paying the installment directly.
+     */
+    protected Money payPenalty(final LoanRepaymentScheduleInstallment installment, final LoanTransaction loanTransaction,
+            final LocalDate transactionDate, final Money amountAvailable) {
+        final Money allowed = loanTransaction.capPenaltyPayment(amountAvailable);
+        final Money paid = installment.payPenaltyChargesComponent(transactionDate, allowed);
+        loanTransaction.penaltyPaid(paid);
+        return paid;
     }
 
     // abstract interface
