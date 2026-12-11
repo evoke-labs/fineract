@@ -165,7 +165,7 @@ public final class LoanEventApiJsonValidator {
 
         final Set<String> transactionParameters = new HashSet<>(Arrays.asList("transactionDate", "transactionAmount", "externalId",
                 "note", "locale", "dateFormat", "paymentTypeId", "accountNumber", "checkNumber", "routingCode", "receiptNumber",
-                "bankNumber"));
+                "bankNumber", "penaltyAmountToCollect"));
 
         final Type typeOfMap = new TypeToken<Map<String, Object>>() {}.getType();
         this.fromApiJsonHelper.checkForUnsupportedParameters(typeOfMap, json, transactionParameters);
@@ -182,6 +182,11 @@ public final class LoanEventApiJsonValidator {
 
         final String note = this.fromApiJsonHelper.extractStringNamed("note", element);
         baseDataValidator.reset().parameter("note").value(note).notExceedingLengthOf(1000);
+
+        final BigDecimal penaltyAmountToCollect = this.fromApiJsonHelper.extractBigDecimalWithLocaleNamed("penaltyAmountToCollect", element);
+        if (penaltyAmountToCollect != null) {
+            baseDataValidator.reset().parameter("penaltyAmountToCollect").value(penaltyAmountToCollect).zeroOrPositiveAmount();
+        }
 
         validatePaymentDetails(baseDataValidator, element);
         throwExceptionIfValidationWarningsExist(dataValidationErrors);

@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 
 import javax.persistence.CascadeType;
+import javax.persistence.Transient;
 import javax.persistence.Column;
 import javax.persistence.Entity;
 import javax.persistence.FetchType;
@@ -139,6 +140,13 @@ public class LoanTransaction extends AbstractPersistableCustom<Long> {
     @OneToOne(mappedBy = "loanTransaction", cascade = CascadeType.ALL,
               fetch = FetchType.LAZY, optional = true, orphanRemoval = true)
     private LoanTransactionWaiveFlag waiveFutureInterestFlag;
+
+    @OneToOne(mappedBy = "loanTransaction", cascade = CascadeType.ALL, fetch = FetchType.LAZY, optional = true, orphanRemoval = true)
+    private LoanTransactionPenaltyDeferral penaltyDeferral;
+
+    /** Penalty still allowed to be collected by this transaction while it is being processed (null = no cap). */
+    @Transient
+    private BigDecimal penaltyBudgetRemaining;
 
     protected LoanTransaction() {
        /* this.loan = null;
@@ -276,6 +284,9 @@ public class LoanTransaction extends AbstractPersistableCustom<Long> {
                 new LocalDateTime(loanTransaction.createdDate), loanTransaction.appUser);
         if (loanTransaction.waiveFutureInterestFlag != null) {
             copy.waiveFutureInterestFlag = loanTransaction.waiveFutureInterestFlag.copyFor(copy);
+        }
+        if (loanTransaction.penaltyDeferral != null) {
+            copy.penaltyDeferral = loanTransaction.penaltyDeferral.copyFor(copy);
         }
         return copy;
     }
@@ -804,6 +815,38 @@ public class LoanTransaction extends AbstractPersistableCustom<Long> {
         return this.isNotReversed()
                 && !(this.isDisbursement() || this.isAccrual() || this.isRepaymentAtDisbursement() || this.isNonMonetaryTransaction() || this
                         .isIncomePosting());
+    }
+
+    public boolean hasPenaltyDeferral() {
+        return this.penaltyDeferral != null;
+    }
+
+    public LoanTransactionPenaltyDeferral getPenaltyDeferral() {
+        return this.penaltyDeferral;
+    }
+
+    public void deferPenalty(final Long loanId, final BigDecimal penaltyAmountToCollect, final BigDecimal penaltyOutstandingBefore,
+            final Long userId) {
+        this.penaltyDeferral = new LoanTransactionPenaltyDeferral(this, loanId, penaltyAmountToCollect, penaltyOutstandingBefore, userId,
+                new java.util.Date());
+    }
+
+    /** Called before (re)processing: resets the penalty budget to the deferral cap, or removes the cap. */
+    public void resetPenaltyBudget() {
+        this.penaltyBudgetRemaining = this.penaltyDeferral == null ? null : this.penaltyDeferral.getPenaltyAmountToCollect();
+    }
+
+    /** Applies the cap, if any, to the amount offered for penalties and returns what may be paid. */
+    public Money capPenaltyPayment(final Money offered) {
+        if (this.penaltyBudgetRemaining == null) { return offered; }
+        final Money budget = Money.of(offered.getCurrency(), this.penaltyBudgetRemaining);
+        return offered.isGreaterThan(budget) ? budget : offered;
+    }
+
+    public void penaltyPaid(final Money paid) {
+        if (this.penaltyBudgetRemaining != null) {
+            this.penaltyBudgetRemaining = this.penaltyBudgetRemaining.subtract(paid.getAmount()).max(BigDecimal.ZERO);
+        }
     }
 
     public boolean isWaiveFutureInterestOnly() {
