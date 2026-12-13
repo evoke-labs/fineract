@@ -2618,12 +2618,14 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
         }
     }
 
-    private void addInstallmentIfPenaltyAppliedAfterLastDueDate(Loan loan, LocalDate lastChargeDate) {
+    static void addInstallmentIfPenaltyAppliedAfterLastDueDate(Loan loan, LocalDate lastChargeDate) {
         if (lastChargeDate != null) {
             List<LoanRepaymentScheduleInstallment> installments = loan.getRepaymentScheduleInstallments();
             LoanRepaymentScheduleInstallment lastInstallment = loan.fetchRepaymentScheduleInstallment(installments.size());
             if (lastChargeDate.isAfter(lastInstallment.getDueDate())) {
+                LoanRepaymentScheduleInstallment replacedInstallment = null;
                 if (lastInstallment.isRecalculatedInterestComponent()) {
+                    replacedInstallment = lastInstallment;
                     installments.remove(lastInstallment);
                     lastInstallment = loan.fetchRepaymentScheduleInstallment(installments.size());
                 }
@@ -2636,6 +2638,12 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
                 LoanRepaymentScheduleInstallment newEntry = new LoanRepaymentScheduleInstallment(loan, installments.size() + 1,
                         lastInstallment.getDueDate(), lastChargeDate, principal, interest, feeCharges, penaltyCharges,
                         recalculatedInterestComponent, compoundingDetails);
+                if (replacedInstallment != null) {
+                    // keep what is already accrued, otherwise the periodic accrual job tries to post it again and fails
+                    final MonetaryCurrency currency = loan.getCurrency();
+                    newEntry.updateAccrualPortion(replacedInstallment.getInterestAccrued(currency),
+                            replacedInstallment.getFeeAccrued(currency), replacedInstallment.getPenaltyAccrued(currency));
+                }
                 loan.addLoanRepaymentScheduleInstallment(newEntry);
             }
         }
