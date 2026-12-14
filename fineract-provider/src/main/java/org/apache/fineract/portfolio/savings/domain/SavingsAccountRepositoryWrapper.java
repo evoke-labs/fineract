@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.stream.Stream;
 
 import org.apache.fineract.infrastructure.core.service.RoutingDataSource;
+import org.apache.fineract.infrastructure.core.service.ThreadLocalContextUtil;
 import org.apache.fineract.portfolio.savings.DepositAccountType;
 import org.apache.fineract.portfolio.savings.exception.SavingsAccountNotFoundException;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -87,8 +88,12 @@ public class SavingsAccountRepositoryWrapper {
     }
 
     public Slice<Long> findIdsByStatus(@Param("status") Integer status, Pageable pageable) {
-        this.jdbcTemplate.execute("SET workload = OLAP");
-            jdbcTemplate.execute("USE @primary");
+        // "USE @primary" drops the database from the pooled connection; on a Vitess cluster with several
+        // keyspaces the next query can then reach another tenant's database. Only in replica mode.
+        if (ThreadLocalContextUtil.getVTReplicaMode()) {
+            this.jdbcTemplate.execute("SET workload = OLAP");
+            this.jdbcTemplate.execute("USE @primary");
+        }
         return this.repository.findIdsByStatus(status, pageable);
     }
 
