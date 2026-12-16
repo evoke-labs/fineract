@@ -45,7 +45,6 @@ import org.apache.fineract.infrastructure.dataqueries.service.EntityDatatableChe
 import org.apache.fineract.infrastructure.jobs.annotation.CronTarget;
 import org.apache.fineract.infrastructure.jobs.exception.JobExecutionException;
 import org.apache.fineract.infrastructure.jobs.service.JobName;
-import org.apache.fineract.infrastructure.security.exception.NoAuthorizationException;
 import org.apache.fineract.infrastructure.security.service.PlatformSecurityContext;
 import org.apache.fineract.organisation.holiday.domain.Holiday;
 import org.apache.fineract.organisation.holiday.domain.HolidayRepositoryWrapper;
@@ -183,6 +182,7 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
     private final CodeValueRepositoryWrapper codeValueRepository;
     private final CashierTransactionDataValidator cashierTransactionDataValidator;
     private final JdbcTemplate jdbcTemplate;
+    private final PenaltyDifferRequestJdbcRepository penaltyDifferRequestRepository;
 
     @Autowired
     public LoanWritePlatformServiceJpaRepositoryImpl(final PlatformSecurityContext context,
@@ -216,7 +216,8 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
             final LoanRepositoryWrapper loanRepositoryWrapper,
             final CashierTransactionDataValidator cashierTransactionDataValidator,
                                                      final RoutingDataSource dataSource,
-                                                     final PlatformTransactionManager transactionManager) {
+                                                     final PlatformTransactionManager transactionManager,
+                                                     final PenaltyDifferRequestJdbcRepository penaltyDifferRequestRepository) {
         this.context = context;
         this.newTransaction = new TransactionTemplate(transactionManager);
         this.newTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -259,6 +260,7 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
         this.codeValueRepository = codeValueRepository;
         this.cashierTransactionDataValidator = cashierTransactionDataValidator;
         this.jdbcTemplate = new JdbcTemplate(dataSource);
+        this.penaltyDifferRequestRepository = penaltyDifferRequestRepository;
     }
 
     private LoanLifecycleStateMachine defaultLoanLifecycleStateMachine() {
@@ -768,22 +770,35 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
             changes.put("note", noteText);
         }
 
-        // Deferring part of the penalties needs its own permission, not just the right to post repayments.
-        final BigDecimal penaltyAmountToCollect = command.bigDecimalValueOfParameterNamed("penaltyAmountToCollect");
-        if (penaltyAmountToCollect != null) {
-            if (this.context.authenticatedUser().hasNotPermissionForAnyOf("ALL_FUNCTIONS", "DEFERPENALTY_LOAN")) { throw new NoAuthorizationException(
-                    "User has no authority to defer penalties on a loan repayment", "DEFERPENALTY_LOAN"); }
-            changes.put("penaltyAmountToCollect", command.stringValueOfParameterNamed("penaltyAmountToCollect"));
+        // An approved penalty differ is locked here and consumed below, in this transaction: a failed repayment or the
+        // maker run that maker-checker rolls back leaves it APPROVED, and a second repayment waits, then sees it USED.
+        final Long penaltyDifferId = command.longValueOfParameterNamed(LoanApiConstants.penaltyDifferIdParamName);
+        PenaltyDifferRequestData penaltyDiffer = null;
+        if (penaltyDifferId != null) {
+            penaltyDiffer = this.penaltyDifferRequestRepository.findForUpdate(penaltyDifferId);
+            PenaltyDifferRules.validateForRepayment(penaltyDiffer, penaltyDifferId, loanId, DateUtils.getLocalDateOfTenant(),
+                    transactionDate);
+            changes.put(LoanApiConstants.penaltyDifferIdParamName, penaltyDifferId);
         }
         final Loan loan = this.loanAssembler.assembleFrom(loanId);
+        BigDecimal penaltyAmountToCollect = null;
+        if (penaltyDiffer != null) {
+            penaltyAmountToCollect = PenaltyDifferRules.amountToCollect(
+                    PenaltyDifferRules.penaltyOutstanding(loan.getRepaymentScheduleInstallments(), loan.getCurrency()),
+                    penaltyDiffer.getDifferAmount());
+        }
         final PaymentDetail paymentDetail = this.paymentDetailWritePlatformService.createAndPersistPaymentDetail(command, changes);
         final Boolean isHolidayValidationDone = false;
         final HolidayDetailDTO holidayDetailDto = null;
         boolean isAccountTransfer = false;
         final CommandProcessingResultBuilder commandProcessingResultBuilder = new CommandProcessingResultBuilder();
-        this.loanAccountDomainService.makeRepayment(loan, commandProcessingResultBuilder, transactionDate, transactionAmount,
-                paymentDetail, noteText, txnExternalId, isRecoveryRepayment, isAccountTransfer, holidayDetailDto, isHolidayValidationDone,
-                false, penaltyAmountToCollect);
+        final LoanTransaction repayment = this.loanAccountDomainService.makeRepayment(loan, commandProcessingResultBuilder,
+                transactionDate, transactionAmount, paymentDetail, noteText, txnExternalId, isRecoveryRepayment, isAccountTransfer,
+                holidayDetailDto, isHolidayValidationDone, false, penaltyAmountToCollect);
+        if (penaltyDiffer != null && this.penaltyDifferRequestRepository.markUsed(penaltyDifferId, repayment.getId()) != 1) {
+            throw new GeneralPlatformDomainRuleException("error.msg.loan.penalty.differ.already.used",
+                    "Penalty differ request " + penaltyDifferId + " has already been used", penaltyDifferId);
+        }
 
         return commandProcessingResultBuilder.withCommandId(command.commandId()) //
                 .withLoanId(loanId) //
