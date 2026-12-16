@@ -21,6 +21,7 @@ package org.apache.fineract.portfolio.loanaccount.service;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.Matchers.any;
 import static org.mockito.Matchers.anyBoolean;
@@ -45,6 +46,7 @@ import org.apache.fineract.infrastructure.core.serialization.FromJsonHelper;
 import org.apache.fineract.infrastructure.core.service.DateUtils;
 import org.apache.fineract.infrastructure.core.service.RoutingDataSource;
 import org.apache.fineract.organisation.monetary.domain.MonetaryCurrency;
+import org.apache.fineract.organisation.monetary.domain.Money;
 import org.apache.fineract.organisation.monetary.domain.MoneyHelper;
 import org.apache.fineract.portfolio.loanaccount.MonetaryCurrencyBuilder;
 import org.apache.fineract.portfolio.loanaccount.data.HolidayDetailDTO;
@@ -52,6 +54,7 @@ import org.apache.fineract.portfolio.loanaccount.data.PenaltyDifferRequestData;
 import org.apache.fineract.portfolio.loanaccount.domain.Loan;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanAccountDomainService;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanRepaymentScheduleInstallment;
+import org.apache.fineract.portfolio.loanaccount.domain.LoanStatus;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanTransaction;
 import org.apache.fineract.portfolio.loanaccount.serialization.LoanEventApiJsonValidator;
 import org.apache.fineract.portfolio.paymentdetail.domain.PaymentDetail;
@@ -77,6 +80,7 @@ public class PenaltyDifferRepaymentTest {
     private LoanAccountDomainService domainService;
     private PaymentDetailWritePlatformService paymentDetailService;
     private Loan loan;
+    private LoanTransaction repayment;
     private LoanWritePlatformServiceJpaRepositoryImpl service;
     private LocalDate today;
 
@@ -93,15 +97,18 @@ public class PenaltyDifferRepaymentTest {
 
         this.loan = mock(Loan.class);
         when(this.loan.getCurrency()).thenReturn(this.lkr);
+        when(this.loan.getCurrencyCode()).thenReturn("LKR");
+        when(this.loan.status()).thenReturn(LoanStatus.ACTIVE);
         withPenaltyOutstanding("60", "40");
         final LoanAssembler loanAssembler = mock(LoanAssembler.class);
         when(loanAssembler.assembleFrom(LOAN_ID)).thenReturn(this.loan);
 
-        final LoanTransaction repayment = mock(LoanTransaction.class);
-        when(repayment.getId()).thenReturn(REPAYMENT_ID);
+        this.repayment = mock(LoanTransaction.class);
+        when(this.repayment.getId()).thenReturn(REPAYMENT_ID);
+        when(this.repayment.getOverPaymentPortion(this.lkr)).thenReturn(Money.zero(this.lkr));
         when(this.domainService.makeRepayment(any(Loan.class), any(CommandProcessingResultBuilder.class), any(LocalDate.class),
                 any(BigDecimal.class), any(PaymentDetail.class), anyString(), anyString(), anyBoolean(), anyBoolean(),
-                any(HolidayDetailDTO.class), anyBoolean(), anyBoolean(), any(BigDecimal.class))).thenReturn(repayment);
+                any(HolidayDetailDTO.class), anyBoolean(), anyBoolean(), any(BigDecimal.class))).thenReturn(this.repayment);
 
         // only the collaborators makeLoanRepayment touches are provided
         this.service = new LoanWritePlatformServiceJpaRepositoryImpl(null, new LoanEventApiJsonValidator(this.fromJsonHelper, null),
@@ -125,12 +132,16 @@ public class PenaltyDifferRepaymentTest {
     }
 
     private CommandProcessingResult repay(final String extraJson) {
+        return repay(extraJson, false);
+    }
+
+    private CommandProcessingResult repay(final String extraJson, final boolean isRecoveryRepayment) {
         final String json = "{\"locale\":\"en\",\"dateFormat\":\"dd MMMM yyyy\",\"transactionDate\":\""
                 + DateTimeFormat.forPattern("dd MMMM yyyy").print(this.today) + "\",\"transactionAmount\":\"1000\",\"paymentTypeId\":1"
                 + extraJson + "}";
         final JsonCommand command = JsonCommand.from(json, this.fromJsonHelper.parse(json), this.fromJsonHelper, null, null, null, null,
                 null, LOAN_ID, null, null, null, null, null, null);
-        return this.service.makeLoanRepayment(LOAN_ID, command, false);
+        return this.service.makeLoanRepayment(LOAN_ID, command, isRecoveryRepayment);
     }
 
     private CommandProcessingResult repayWithDiffer() {
@@ -219,6 +230,57 @@ public class PenaltyDifferRepaymentTest {
         } catch (final GeneralPlatformDomainRuleException e) {
             assertEquals("error.msg.loan.penalty.differ.already.used", e.getGlobalisationMessageCode());
         }
+    }
+
+    @Test
+    public void repaymentAboveTheBalanceAfterTheDifferIsRefusedWithTheMaximumPayable() {
+        // the penalty budget is spent and Rs 20 of the Rs 1,000 is left over: it would become an overpayment (loan OVERPAID)
+        // while the deferred penalty is still due
+        when(this.differRepository.findForUpdate(DIFFER_ID)).thenReturn(request("APPROVED", this.today, null));
+        when(this.differRepository.markUsed(DIFFER_ID, REPAYMENT_ID)).thenReturn(1);
+        when(this.repayment.getOverPaymentPortion(this.lkr)).thenReturn(Money.of(this.lkr, new BigDecimal("20")));
+        try {
+            repayWithDiffer();
+            fail("expected overpayment");
+        } catch (final GeneralPlatformDomainRuleException e) {
+            assertEquals("error.msg.loan.penalty.differ.overpayment", e.getGlobalisationMessageCode());
+            assertTrue(e.getDefaultUserMessage(), e.getDefaultUserMessage().contains("LKR 980.00"));
+            assertFalse(e.getDefaultUserMessage(), e.getDefaultUserMessage().contains(String.valueOf(DIFFER_ID)));
+        }
+        verify(this.differRepository, never()).markUsed(any(Long.class), any(Long.class));
+    }
+
+    @Test
+    public void repaymentThatLeavesTheLoanOverpaidIsRefused() {
+        when(this.differRepository.findForUpdate(DIFFER_ID)).thenReturn(request("APPROVED", this.today, null));
+        when(this.loan.status()).thenReturn(LoanStatus.OVERPAID);
+        try {
+            repayWithDiffer();
+            fail("expected overpayment");
+        } catch (final GeneralPlatformDomainRuleException e) {
+            assertEquals("error.msg.loan.penalty.differ.overpayment", e.getGlobalisationMessageCode());
+        }
+        verify(this.differRepository, never()).markUsed(any(Long.class), any(Long.class));
+    }
+
+    @Test
+    public void overpaymentWithoutDifferIsLeftToFineract() {
+        when(this.repayment.getOverPaymentPortion(this.lkr)).thenReturn(Money.of(this.lkr, new BigDecimal("20")));
+
+        repay("");
+
+        verifyZeroInteractions(this.differRepository);
+    }
+
+    @Test
+    public void recoveryRepaymentRefusesADiffer() {
+        try {
+            repay(",\"penaltyDifferId\":" + DIFFER_ID, true);
+            fail("expected not.allowed.for.recovery.repayment");
+        } catch (final GeneralPlatformDomainRuleException e) {
+            assertEquals("error.msg.loan.penalty.differ.not.allowed.for.recovery.repayment", e.getGlobalisationMessageCode());
+        }
+        verifyZeroInteractions(this.differRepository, this.domainService, this.paymentDetailService);
     }
 
     @Test

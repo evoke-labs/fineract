@@ -775,6 +775,7 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
         final Long penaltyDifferId = command.longValueOfParameterNamed(LoanApiConstants.penaltyDifferIdParamName);
         PenaltyDifferRequestData penaltyDiffer = null;
         if (penaltyDifferId != null) {
+            if (isRecoveryRepayment) { throw PenaltyDifferRules.notAllowedOnRecoveryRepayment(penaltyDifferId); }
             penaltyDiffer = this.penaltyDifferRequestRepository.findForUpdate(penaltyDifferId);
             PenaltyDifferRules.validateForRepayment(penaltyDiffer, penaltyDifferId, loanId, DateUtils.getLocalDateOfTenant(),
                     transactionDate);
@@ -795,9 +796,17 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
         final LoanTransaction repayment = this.loanAccountDomainService.makeRepayment(loan, commandProcessingResultBuilder,
                 transactionDate, transactionAmount, paymentDetail, noteText, txnExternalId, isRecoveryRepayment, isAccountTransfer,
                 holidayDetailDto, isHolidayValidationDone, false, penaltyAmountToCollect);
-        if (penaltyDiffer != null && this.penaltyDifferRequestRepository.markUsed(penaltyDifferId, repayment.getId()) != 1) {
-            throw new GeneralPlatformDomainRuleException("error.msg.loan.penalty.differ.already.used",
-                    "Penalty differ request " + penaltyDifferId + " has already been used", penaltyDifferId);
+        if (penaltyDiffer != null) {
+            // once the penalty budget is spent, the rest of the payment would be booked as an overpayment (and the loan set
+            // OVERPAID) while the deferred penalty is still due: refuse it; the exception rolls back the repayment and markUsed
+            final Money overpaid = repayment.getOverPaymentPortion(loan.getCurrency());
+            if (overpaid.isGreaterThanZero() || loan.status().isOverpaid()) {
+                throw PenaltyDifferRules.overpayment(penaltyDifferId, transactionAmount.subtract(overpaid.getAmount()),
+                        loan.getCurrencyCode());
+            }
+            if (this.penaltyDifferRequestRepository.markUsed(penaltyDifferId, repayment.getId()) != 1) {
+                throw PenaltyDifferRules.alreadyUsed(penaltyDifferId);
+            }
         }
 
         return commandProcessingResultBuilder.withCommandId(command.commandId()) //

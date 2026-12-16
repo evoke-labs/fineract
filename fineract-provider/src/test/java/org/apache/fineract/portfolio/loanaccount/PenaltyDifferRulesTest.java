@@ -19,6 +19,8 @@
 package org.apache.fineract.portfolio.loanaccount;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import java.math.BigDecimal;
@@ -37,12 +39,17 @@ public class PenaltyDifferRulesTest {
         return new PenaltyDifferRequestData(12L, loanId, status, validOn, new BigDecimal("20.00"), txnId);
     }
 
-    private static void assertRejected(String code, PenaltyDifferRequestData req, Long loanId, LocalDate txnDate) {
+    private static String assertRejected(String code, PenaltyDifferRequestData req, Long loanId, LocalDate txnDate) {
         try {
             PenaltyDifferRules.validateForRepayment(req, 12L, loanId, TODAY, txnDate);
             fail("expected " + code);
+            return null;
         } catch (GeneralPlatformDomainRuleException e) {
             assertEquals(PREFIX + code, e.getGlobalisationMessageCode());
+            // the default message reaches the cashier: no request or loan ids
+            assertFalse(e.getDefaultUserMessage(), e.getDefaultUserMessage().contains("12"));
+            assertFalse(e.getDefaultUserMessage(), e.getDefaultUserMessage().contains("request"));
+            return e.getDefaultUserMessage();
         }
     }
 
@@ -78,7 +85,8 @@ public class PenaltyDifferRulesTest {
 
     @Test
     public void usedRequestIsRejected() {
-        assertRejected("already.used", req(5L, "USED", TODAY, 99L), 5L, TODAY);
+        assertEquals("The approved penalty differ for this loan has already been used.",
+                assertRejected("already.used", req(5L, "USED", TODAY, 99L), 5L, TODAY));
         assertRejected("already.used", req(5L, "APPROVED", TODAY, 99L), 5L, TODAY);
     }
 
@@ -91,7 +99,8 @@ public class PenaltyDifferRulesTest {
 
     @Test
     public void requestFromAnotherDayIsExpired() {
-        assertRejected("expired", req(5L, "APPROVED", TODAY.minusDays(1), null), 5L, TODAY);
+        final String message = assertRejected("expired", req(5L, "APPROVED", TODAY.minusDays(1), null), 5L, TODAY);
+        assertTrue(message, message.contains("approved for 14 December 2026 only"));
     }
 
     @Test
@@ -101,8 +110,22 @@ public class PenaltyDifferRulesTest {
     }
 
     @Test
+    public void notApprovedMessageSaysWhatHappenedInTheUsersTerms() {
+        assertTrue(assertRejected("not.approved", req(5L, "PENDING", TODAY, null), 5L, TODAY).contains("still waiting for approval"));
+        assertTrue(assertRejected("not.approved", req(5L, "REJECTED", TODAY, null), 5L, TODAY).contains("was rejected"));
+    }
+
+    @Test
+    public void overpaymentMessageGivesTheMaximumPayableInMoneyTerms() {
+        final GeneralPlatformDomainRuleException e = PenaltyDifferRules.overpayment(12L, new BigDecimal("12345.5"), "LKR");
+        assertEquals(PREFIX + "overpayment", e.getGlobalisationMessageCode());
+        assertTrue(e.getDefaultUserMessage(), e.getDefaultUserMessage().contains("LKR 12,345.50"));
+    }
+
+    @Test
     public void backdatedOrFutureTransactionIsRejected() {
-        assertRejected("transaction.date.not.today", req(5L, "APPROVED", TODAY, null), 5L, TODAY.minusDays(1));
+        final String message = assertRejected("transaction.date.not.today", req(5L, "APPROVED", TODAY, null), 5L, TODAY.minusDays(1));
+        assertTrue(message, message.contains("dated today (15 December 2026)"));
         assertRejected("transaction.date.not.today", req(5L, "APPROVED", TODAY, null), 5L, TODAY.plusDays(1));
     }
 }
