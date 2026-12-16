@@ -97,4 +97,24 @@ public class LoanTransactionPenaltyDeferralTest {
         copy.resetPenaltyBudget();
         assertEquals(new BigDecimal("300.00"), copy.capPenaltyPayment(Money.of(lkr, new BigDecimal("900"))).getAmount());
     }
+
+    @Test
+    public void adjustedRepaymentKeepsTheCap() {
+        final LoanTransaction original = repayment();
+        original.deferPenalty(1L, new BigDecimal("300"), new BigDecimal("800"), 5L);
+        final LoanTransaction replacement = repayment();
+        assertFalse(replacement.hasPenaltyDeferral());
+        replacement.copyPenaltyDeferralFrom(original);
+        assertTrue(replacement.hasPenaltyDeferral());
+        assertTrue(original.hasPenaltyDeferral());
+        replacement.resetPenaltyBudget();
+        assertEquals(new BigDecimal("300.00"), replacement.capPenaltyPayment(Money.of(lkr, new BigDecimal("900"))).getAmount());
+    }
+
+    @Test
+    public void copyFromTransactionWithoutDeferralChangesNothing() {
+        final LoanTransaction replacement = repayment();
+        replacement.copyPenaltyDeferralFrom(repayment());
+        assertFalse(replacement.hasPenaltyDeferral());
+    }
 }

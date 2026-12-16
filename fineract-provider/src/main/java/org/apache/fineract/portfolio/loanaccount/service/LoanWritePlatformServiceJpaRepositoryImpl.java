@@ -916,6 +916,12 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
                     interestComponent, unrecognizedIncome, DateUtils.getLocalDateTimeOfTenant(), currentUser);
         }
 
+        // an adjusted repayment keeps the penalty deferral of the one it replaces (an adjust to 0 is an undo)
+        if (transactionToAdjust.hasPenaltyDeferral() && !transactionToAdjust.isInterestWaiver()
+                && newTransactionDetail.isGreaterThanZero(loan.getPrincpal().getCurrency())) {
+            newTransactionDetail.copyPenaltyDeferralFrom(transactionToAdjust);
+        }
+
         LocalDate recalculateFrom = null;
 
         if (loan.repaymentScheduleDetail().isInterestRecalculationEnabled()) {

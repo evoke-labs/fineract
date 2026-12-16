@@ -831,6 +831,13 @@ public class LoanTransaction extends AbstractPersistableCustom<Long> {
                 new java.util.Date());
     }
 
+    /** Gives this (replacement) transaction the same penalty deferral as the transaction it replaces. */
+    public void copyPenaltyDeferralFrom(final LoanTransaction original) {
+        if (original != null && original.penaltyDeferral != null) {
+            this.penaltyDeferral = original.penaltyDeferral.copyFor(this);
+        }
+    }
+
     /** Called before (re)processing: resets the penalty budget to the deferral cap, or removes the cap. */
     public void resetPenaltyBudget() {
         this.penaltyBudgetRemaining = this.penaltyDeferral == null ? null : this.penaltyDeferral.getPenaltyAmountToCollect();
