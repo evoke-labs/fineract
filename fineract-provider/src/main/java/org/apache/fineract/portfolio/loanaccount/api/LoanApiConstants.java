@@ -117,6 +117,7 @@ public interface LoanApiConstants {
     // fore closure constants
     public static final String transactionDateParamName = "transactionDate";
     public static final String noteParamName = "note";
+    public static final String penaltyDifferIdParamName = "penaltyDifferId";
 
     public static final String canUseForTopup = "canUseForTopup";
     public static final String clientActiveLoanOptions = "clientActiveLoanOptions";

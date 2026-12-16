@@ -182,6 +182,7 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
     private final CodeValueRepositoryWrapper codeValueRepository;
     private final CashierTransactionDataValidator cashierTransactionDataValidator;
     private final JdbcTemplate jdbcTemplate;
+    private final PenaltyDifferRequestJdbcRepository penaltyDifferRequestRepository;
 
     @Autowired
     public LoanWritePlatformServiceJpaRepositoryImpl(final PlatformSecurityContext context,
@@ -215,7 +216,8 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
             final LoanRepositoryWrapper loanRepositoryWrapper,
             final CashierTransactionDataValidator cashierTransactionDataValidator,
                                                      final RoutingDataSource dataSource,
-                                                     final PlatformTransactionManager transactionManager) {
+                                                     final PlatformTransactionManager transactionManager,
+                                                     final PenaltyDifferRequestJdbcRepository penaltyDifferRequestRepository) {
         this.context = context;
         this.newTransaction = new TransactionTemplate(transactionManager);
         this.newTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -258,6 +260,7 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
         this.codeValueRepository = codeValueRepository;
         this.cashierTransactionDataValidator = cashierTransactionDataValidator;
         this.jdbcTemplate = new JdbcTemplate(dataSource);
+        this.penaltyDifferRequestRepository = penaltyDifferRequestRepository;
     }
 
     private LoanLifecycleStateMachine defaultLoanLifecycleStateMachine() {
@@ -767,14 +770,45 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
         if (StringUtils.isNotBlank(noteText)) {
             changes.put("note", noteText);
         }
+
+        // An approved penalty differ is locked here and consumed below, in this transaction: a failed repayment or the
+        // maker run that maker-checker rolls back leaves it APPROVED, and a second repayment waits, then sees it USED.
+        final Long penaltyDifferId = command.longValueOfParameterNamed(LoanApiConstants.penaltyDifferIdParamName);
+        PenaltyDifferRequestData penaltyDiffer = null;
+        if (penaltyDifferId != null) {
+            if (isRecoveryRepayment) { throw PenaltyDifferRules.notAllowedOnRecoveryRepayment(penaltyDifferId); }
+            penaltyDiffer = this.penaltyDifferRequestRepository.findForUpdate(penaltyDifferId);
+            PenaltyDifferRules.validateForRepayment(penaltyDiffer, penaltyDifferId, loanId, DateUtils.getLocalDateOfTenant(),
+                    transactionDate);
+            changes.put(LoanApiConstants.penaltyDifferIdParamName, penaltyDifferId);
+        }
         final Loan loan = this.loanAssembler.assembleFrom(loanId);
+        BigDecimal penaltyAmountToCollect = null;
+        if (penaltyDiffer != null) {
+            penaltyAmountToCollect = PenaltyDifferRules.amountToCollect(
+                    PenaltyDifferRules.penaltyOutstanding(loan.getRepaymentScheduleInstallments(), loan.getCurrency()),
+                    penaltyDiffer.getDifferAmount());
+        }
         final PaymentDetail paymentDetail = this.paymentDetailWritePlatformService.createAndPersistPaymentDetail(command, changes);
         final Boolean isHolidayValidationDone = false;
         final HolidayDetailDTO holidayDetailDto = null;
         boolean isAccountTransfer = false;
         final CommandProcessingResultBuilder commandProcessingResultBuilder = new CommandProcessingResultBuilder();
-        this.loanAccountDomainService.makeRepayment(loan, commandProcessingResultBuilder, transactionDate, transactionAmount,
-                paymentDetail, noteText, txnExternalId, isRecoveryRepayment, isAccountTransfer, holidayDetailDto, isHolidayValidationDone);
+        final LoanTransaction repayment = this.loanAccountDomainService.makeRepayment(loan, commandProcessingResultBuilder,
+                transactionDate, transactionAmount, paymentDetail, noteText, txnExternalId, isRecoveryRepayment, isAccountTransfer,
+                holidayDetailDto, isHolidayValidationDone, false, penaltyAmountToCollect);
+        if (penaltyDiffer != null) {
+            // once the penalty budget is spent, the rest of the payment would be booked as an overpayment (and the loan set
+            // OVERPAID) while the deferred penalty is still due: refuse it; the exception rolls back the repayment and markUsed
+            final Money overpaid = repayment.getOverPaymentPortion(loan.getCurrency());
+            if (overpaid.isGreaterThanZero() || loan.status().isOverpaid()) {
+                throw PenaltyDifferRules.overpayment(penaltyDifferId, transactionAmount.subtract(overpaid.getAmount()),
+                        loan.getCurrencyCode());
+            }
+            if (this.penaltyDifferRequestRepository.markUsed(penaltyDifferId, repayment.getId()) != 1) {
+                throw PenaltyDifferRules.alreadyUsed(penaltyDifferId);
+            }
+        }
 
         return commandProcessingResultBuilder.withCommandId(command.commandId()) //
                 .withLoanId(loanId) //
@@ -890,6 +924,12 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
             }
             newTransactionDetail = LoanTransaction.waiver(loan.getOffice(), loan, transactionAmountAsMoney, transactionDate,
                     interestComponent, unrecognizedIncome, DateUtils.getLocalDateTimeOfTenant(), currentUser);
+        }
+
+        // an adjusted repayment keeps the penalty deferral of the one it replaces (an adjust to 0 is an undo)
+        if (transactionToAdjust.hasPenaltyDeferral() && !transactionToAdjust.isInterestWaiver()
+                && newTransactionDetail.isGreaterThanZero(loan.getPrincpal().getCurrency())) {
+            newTransactionDetail.copyPenaltyDeferralFrom(transactionToAdjust);
         }
 
         LocalDate recalculateFrom = null;
