@@ -192,10 +192,8 @@ public class LoanAccountDomainServiceJpa implements LoanAccountDomainService {
         }
 
         if (penaltyAmountToCollect != null) {
-            BigDecimal penaltyOutstanding = BigDecimal.ZERO;
-            for (final LoanRepaymentScheduleInstallment installment : loan.getRepaymentScheduleInstallments()) {
-                penaltyOutstanding = penaltyOutstanding.add(installment.getPenaltyChargesOutstanding(loan.getCurrency()).getAmount());
-            }
+            final BigDecimal penaltyOutstanding = PenaltyDifferRules.penaltyOutstanding(loan.getRepaymentScheduleInstallments(),
+                    loan.getCurrency());
             // only record a deferral when something is actually left uncollected
             if (penaltyAmountToCollect.compareTo(penaltyOutstanding) < 0) {
                 newRepaymentTransaction.deferPenalty(loan.getId(), penaltyAmountToCollect, penaltyOutstanding,
