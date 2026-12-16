@@ -84,7 +84,7 @@ public class PenaltyDifferRulesTest {
 
     @Test
     public void nonApprovedStatusesAreRejected() {
-        for (String status : new String[] { "PENDING", "REJECTED", "USED", "EXPIRED", "CANCELLED" }) {
+        for (String status : new String[] { "PENDING", "REJECTED", "USED", "CANCELLED" }) {
             assertRejected("not.approved", req(5L, status, TODAY, null), 5L, TODAY);
         }
     }
@@ -92,6 +92,12 @@ public class PenaltyDifferRulesTest {
     @Test
     public void requestFromAnotherDayIsExpired() {
         assertRejected("expired", req(5L, "APPROVED", TODAY.minusDays(1), null), 5L, TODAY);
+    }
+
+    @Test
+    public void requestExpiredByTheDayEndJobIsExpired() {
+        // the 23:55 job sets yesterday's unused approvals to EXPIRED; a late checker approval must still say "expired"
+        assertRejected("expired", req(5L, "EXPIRED", TODAY.minusDays(1), null), 5L, TODAY);
     }
 
     @Test

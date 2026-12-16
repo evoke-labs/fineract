@@ -32,6 +32,7 @@ public final class PenaltyDifferRules {
 
     private static final String PREFIX = "error.msg.loan.penalty.differ.";
     private static final String APPROVED = "APPROVED";
+    private static final String EXPIRED = "EXPIRED";
 
     private PenaltyDifferRules() {}
 
@@ -49,18 +50,26 @@ public final class PenaltyDifferRules {
             throw new GeneralPlatformDomainRuleException(PREFIX + "already.used",
                     "Penalty differ request " + requestId + " has already been used", requestId);
         }
+        // the day-end job marks unused approvals EXPIRED; report that like an approval dated another day
+        if (EXPIRED.equals(request.getStatus())) {
+            throw expired(request, requestId);
+        }
         if (!APPROVED.equals(request.getStatus())) {
             throw new GeneralPlatformDomainRuleException(PREFIX + "not.approved", "Penalty differ request " + requestId
                     + " is not approved (status " + request.getStatus() + ")", requestId, request.getStatus());
         }
         if (request.getValidOn() == null || !request.getValidOn().equals(today)) {
-            throw new GeneralPlatformDomainRuleException(PREFIX + "expired",
-                    "Penalty differ request " + requestId + " was valid only on " + request.getValidOn(), requestId, request.getValidOn());
+            throw expired(request, requestId);
         }
         if (transactionDate == null || !transactionDate.equals(today)) {
             throw new GeneralPlatformDomainRuleException(PREFIX + "transaction.date.not.today",
                     "Penalty differ request " + requestId + " can only be used for a repayment dated " + today, requestId, today);
         }
+    }
+
+    private static GeneralPlatformDomainRuleException expired(final PenaltyDifferRequestData request, final Long requestId) {
+        return new GeneralPlatformDomainRuleException(PREFIX + "expired",
+                "Penalty differ request " + requestId + " was valid only on " + request.getValidOn(), requestId, request.getValidOn());
     }
 
     /** Penalty to collect: outstanding minus the deferred amount, never below zero. */

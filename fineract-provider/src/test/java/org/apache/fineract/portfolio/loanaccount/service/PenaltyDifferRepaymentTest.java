@@ -169,6 +169,13 @@ public class PenaltyDifferRepaymentTest {
     }
 
     @Test
+    public void checkerApprovalAfterTheDayEndJobIsRefusedAsExpired() {
+        // maker-checker re-runs the repayment at approval time; by then the 23:55 job has set the request to EXPIRED
+        when(this.differRepository.findForUpdate(DIFFER_ID)).thenReturn(request("EXPIRED", this.today.minusDays(1), null));
+        assertRefusedBeforePosting("expired");
+    }
+
+    @Test
     public void missingRequestIsRefusedBeforeAnythingIsPosted() {
         assertRefusedBeforePosting("not.found");
     }
