@@ -67,8 +67,21 @@ public class S3ContentRepository implements ContentRepository {
             final String configuredRegion = System.getenv("FUSED_S3_REGION");
             final String region = configuredRegion == null || configuredRegion.trim().isEmpty() ? "us-east-1" : configuredRegion;
             clientBuilder.withEndpointConfiguration(new EndpointConfiguration(endpoint, region));
+        } else {
+            // AmazonS3ClientBuilder has no default region: it asks the region provider chain (AWS_REGION,
+            // ~/.aws/config, EC2 instance metadata) and throws "Unable to find a region" when none answers,
+            // so every image/document upload failed with a 500. The old AmazonS3Client defaulted to us-east-1.
+            clientBuilder.withRegion(resolveAwsRegion());
         }
         this.s3Client = clientBuilder.build();
+    }
+
+    private static String resolveAwsRegion() {
+        for (final String name : new String[] { "FUSED_S3_REGION", "AWS_REGION", "AWS_DEFAULT_REGION" }) {
+            final String value = System.getenv(name);
+            if (value != null && !value.trim().isEmpty()) { return value.trim(); }
+        }
+        return "us-east-1";
     }
 
     @Override
