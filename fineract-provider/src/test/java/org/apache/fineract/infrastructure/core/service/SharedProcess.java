@@ -19,6 +19,7 @@
 package org.apache.fineract.infrastructure.core.service;
 
 import java.lang.reflect.Field;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -33,9 +34,17 @@ public final class SharedProcess {
 
     private SharedProcess() {}
 
+    /** Several tenants; settings: name, value, name, value ... */
     public static void during(final Work work, final String... settings) throws Exception {
+        final String[] all = Arrays.copyOf(settings, settings.length + 2);
+        all[settings.length] = TenantEnv.OWNER;
+        all[settings.length + 1] = "default";
+        withEnvironment(work, all);
+    }
+
+    /** One company, unless the settings name an owner. */
+    public static void withEnvironment(final Work work, final String... settings) throws Exception {
         final Map<String, String> env = new HashMap<>();
-        env.put(TenantEnv.OWNER, "default");
         for (int i = 0; i < settings.length; i += 2) {
             env.put(settings[i], settings[i + 1]);
         }
