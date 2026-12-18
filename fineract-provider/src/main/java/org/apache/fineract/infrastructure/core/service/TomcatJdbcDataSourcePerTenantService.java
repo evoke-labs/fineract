@@ -28,6 +28,8 @@ import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenant;
 import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenantConnection;
 import org.apache.tomcat.jdbc.pool.PoolConfiguration;
 import org.apache.tomcat.jdbc.pool.PoolProperties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
@@ -43,46 +45,67 @@ import org.springframework.stereotype.Service;
 @Service
 public class TomcatJdbcDataSourcePerTenantService implements RoutingDataSourceService {
 
-    private final Map<Long, DataSource> tenantToDataSourceMap = new HashMap<>(1);
+    private static final Logger logger = LoggerFactory.getLogger(TomcatJdbcDataSourcePerTenantService.class);
+
+    private static final class Pool {
+
+        private final TenantDatabase database;
+        private final org.apache.tomcat.jdbc.pool.DataSource dataSource;
+
+        Pool(final TenantDatabase database, final org.apache.tomcat.jdbc.pool.DataSource dataSource) {
+            this.database = database;
+            this.dataSource = dataSource;
+        }
+    }
+
+    private final Map<Long, Pool> pools = new HashMap<>(1);
     private final DataSource tenantDataSource;
+    private final TenantEnv env;
 
     @Autowired
     private JDBCDriverConfig driverConfig ;
     
     @Autowired
     public TomcatJdbcDataSourcePerTenantService(final @Qualifier("tenantDataSourceJndi") DataSource tenantDataSource) {
+        this(tenantDataSource, TenantEnv.process());
+    }
+
+    TomcatJdbcDataSourcePerTenantService(final DataSource tenantDataSource, final TenantEnv env) {
         this.tenantDataSource = tenantDataSource;
+        this.env = env;
     }
 
     @Override
     public DataSource retrieveDataSource() {
 
+        final FineractPlatformTenant tenant = ThreadLocalContextUtil.getTenant();
         // default to tenant database datasource
-        DataSource tenantDataSource = this.tenantDataSource;
+        if (tenant == null) { return this.tenantDataSource; }
 
-        final FineractPlatformTenant tenant = ThreadLocalContextUtil.getTenant(); 
-        if (tenant != null) {
-            final FineractPlatformTenantConnection tenantConnection = tenant.getConnection();
-
-            synchronized (this.tenantToDataSourceMap) {
-                // if tenantConnection information available switch to
-                // appropriate
-                // datasource
-                // for that tenant.
-                if (this.tenantToDataSourceMap.containsKey(tenantConnection.getConnectionId())) {
-                    tenantDataSource = this.tenantToDataSourceMap.get(tenantConnection.getConnectionId());
-                } else {
-                    tenantDataSource = createNewDataSourceFor(tenantConnection, TenantDatabase.of(tenant));
-                    this.tenantToDataSourceMap.put(tenantConnection.getConnectionId(), tenantDataSource);
+        // if tenantConnection information available switch to appropriate
+        // datasource for that tenant.
+        final FineractPlatformTenantConnection tenantConnection = tenant.getConnection();
+        final TenantDatabase database = TenantDatabase.of(tenant, this.env);
+        synchronized (this.pools) {
+            Pool pool = this.pools.get(tenantConnection.getConnectionId());
+            // a single-company process keeps its pool until it is restarted, as it always did
+            final boolean moved = pool != null && this.env.isShared() && !pool.database.equals(database);
+            if (pool == null || moved) {
+                final Pool before = pool;
+                pool = new Pool(database, createNewDataSourceFor(tenantConnection, database));
+                this.pools.put(tenantConnection.getConnectionId(), pool);
+                if (before != null) {
+                    logger.info("The database or login of tenant " + tenant.getTenantIdentifier() + " changed: " + database);
+                    // connections in use finish their work, then close
+                    before.dataSource.close(false);
                 }
             }
+            return pool.dataSource;
         }
-
-        return tenantDataSource;
     }
 
     // creates the data source oltp and report databases
-    private DataSource createNewDataSourceFor(final FineractPlatformTenantConnection tenantConnectionObj, final TenantDatabase database) {
+    private org.apache.tomcat.jdbc.pool.DataSource createNewDataSourceFor(final FineractPlatformTenantConnection tenantConnectionObj, final TenantDatabase database) {
         // see
         // http://www.tomcatexpert.com/blog/2010/04/01/configuring-jdbc-pool-high-concurrency
 

@@ -20,17 +20,20 @@ package org.apache.fineract.infrastructure.security.service;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.HashMap;
 
 import javax.sql.DataSource;
 
 import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenant;
 import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenantConnection;
+import org.apache.fineract.infrastructure.core.service.TenantEnv;
 import org.apache.fineract.infrastructure.security.exception.InvalidTenantIdentiferException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.cache.annotation.Cacheable;
-import org.springframework.dao.EmptyResultDataAccessException;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.IncorrectResultSizeDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
@@ -44,8 +47,12 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class BasicAuthTenantDetailsServiceJdbc implements BasicAuthTenantDetailsService {
 
+    private static final Logger logger = LoggerFactory.getLogger(BasicAuthTenantDetailsServiceJdbc.class);
+
     private final JdbcTemplate jdbcTemplate;
-    public static HashMap<String, HashMap<Boolean, FineractPlatformTenant>> tenantsMap = new HashMap<>();
+    // a shared process reads a tenant again after a minute; a single-company one keeps it until it is restarted
+    private final KnownTenants tenants = new KnownTenants(TenantEnv.process().isShared() ? 60_000L : null,
+            () -> System.nanoTime() / 1_000_000L);
 
     @Autowired
     public BasicAuthTenantDetailsServiceJdbc(@Qualifier("tenantDataSourceJndi") final DataSource dataSource) {
@@ -137,27 +144,25 @@ public class BasicAuthTenantDetailsServiceJdbc implements BasicAuthTenantDetails
     @Override
     @Cacheable(value = "tenantsById")
     public FineractPlatformTenant loadTenantById(final String tenantIdentifier, final boolean isReport) {
-
         try {
-            if (tenantsMap.containsKey(tenantIdentifier) && tenantsMap.get(tenantIdentifier).containsKey(isReport)) {
-                return tenantsMap.get(tenantIdentifier).get(isReport);
-            }
-
-            final TenantMapper rm = new TenantMapper(isReport);
-            final String sql = "select  " + rm.schema() + " where t.identifier = ?";
-            FineractPlatformTenant tenant = this.jdbcTemplate.queryForObject(sql, rm, new Object[] { tenantIdentifier });
-            if (tenant != null) {
-                if (!tenantsMap.containsKey(tenantIdentifier)) {
-                    tenantsMap.put(tenantIdentifier, new HashMap<>());
-                }
-                tenantsMap.get(tenantIdentifier).put(isReport, tenant);
-            }
-            return tenant;
-        } catch (final Exception e) {
-            if (e instanceof SQLException) {
-                System.out.println(e);
-            }
-            throw new InvalidTenantIdentiferException("The tenant identifier: " + tenantIdentifier + " is not valid.");
+            return this.tenants.find(isReport + "/" + tenantIdentifier, () -> readTenant(tenantIdentifier, isReport));
+        } catch (final DataAccessException e) {
+            logger.warn("The tenant list could not be read; refusing tenant " + tenantIdentifier, e);
+            throw notValid(tenantIdentifier);
         }
+    }
+
+    private FineractPlatformTenant readTenant(final String tenantIdentifier, final boolean isReport) {
+        final TenantMapper rm = new TenantMapper(isReport);
+        final String sql = "select  " + rm.schema() + " where t.identifier = ?";
+        try {
+            return this.jdbcTemplate.queryForObject(sql, rm, new Object[] { tenantIdentifier });
+        } catch (final IncorrectResultSizeDataAccessException notOne) {
+            throw notValid(tenantIdentifier);
+        }
+    }
+
+    private static InvalidTenantIdentiferException notValid(final String tenantIdentifier) {
+        return new InvalidTenantIdentiferException("The tenant identifier: " + tenantIdentifier + " is not valid.");
     }
 }
