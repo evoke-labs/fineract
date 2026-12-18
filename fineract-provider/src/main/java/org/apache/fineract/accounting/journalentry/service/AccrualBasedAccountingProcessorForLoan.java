@@ -155,22 +155,23 @@ public class AccrualBasedAccountingProcessorForLoan implements AccountingProcess
      * <b>Fee Repayment</b>:Debits "Fund Source" (or "Interest on Loans" in case
      * of repayment at disbursement) and and Credits "Receivable Fees" <br/>
      * 
-     * <b>Penalty Repayment</b>: Debits "Fund Source" and and Credits
-     * "Receivable Penalties" <br/>
+     * <b>Penalty Repayment</b>: Debits "Fund Source" and Credits
+     * "Income from Penalties" directly - penalties are always recognized on a
+     * cash basis, never accrued <br/>
      * <br/>
      * Handles write offs using the following posting rules <br/>
      * <br/>
      * <b>Principal Write off</b>: Debits "Losses Written Off" and Credits
      * "Loan Portfolio"<br/>
-     * 
+     *
      * <b>Interest Write off</b>:Debits "Losses Written off" and and Credits
      * "Receivable Interest" <br/>
-     * 
+     *
      * <b>Fee Write off</b>:Debits "Losses Written off" and and Credits
      * "Receivable Fees" <br/>
-     * 
-     * <b>Penalty Write off</b>: Debits "Losses Written off" and and Credits
-     * "Receivable Penalties" <br/>
+     *
+     * <b>Penalty Write off</b>: No entry - an uncollected penalty was never
+     * accrued, so there is nothing to reverse <br/>
      * <br/>
      * <br/>
      * In case the loan transaction has been reversed, all debits are turned
@@ -246,15 +247,15 @@ public class AccrualBasedAccountingProcessorForLoan implements AccountingProcess
             }
         }
 
-        // handle penalties payment of writeOff (and reversals)
-        if (penaltiesAmount != null && !(penaltiesAmount.compareTo(BigDecimal.ZERO) == 0)) {
+        // Penalties are always recognized on a cash basis, regardless of the loan product's accounting rule.
+        // They are never accrued (see createJournalEntriesForAccruals), so a repayment credits income directly,
+        // and a write-off of an uncollected penalty needs no journal entry at all since nothing was ever recognized.
+        if (penaltiesAmount != null && !(penaltiesAmount.compareTo(BigDecimal.ZERO) == 0) && !writeOff) {
             totalDebitAmount = totalDebitAmount.add(penaltiesAmount);
 
-            // @sl-change: per charge resolution for penalties, see the fee block above
-            final int penaltyAccountMappingTypeId = isIncomeFromFee ? ACCRUAL_ACCOUNTS_FOR_LOAN.INCOME_FROM_PENALTIES.getValue()
-                    : ACCRUAL_ACCOUNTS_FOR_LOAN.PENALTIES_RECEIVABLE.getValue();
             for (final Entry<GLAccount, BigDecimal> penaltySplit : this.helper.getChargeSpecificAccountSplits(loanProductId,
-                    penaltyAccountMappingTypeId, paymentTypeId, penaltiesAmount, loanTransactionDTO.getPenaltyPayments()).entrySet()) {
+                    ACCRUAL_ACCOUNTS_FOR_LOAN.INCOME_FROM_PENALTIES.getValue(), paymentTypeId, penaltiesAmount,
+                    loanTransactionDTO.getPenaltyPayments()).entrySet()) {
                 final GLAccount account = penaltySplit.getKey();
                 if (accountMap.containsKey(account)) {
                     BigDecimal amount = accountMap.get(account).add(penaltySplit.getValue());
@@ -342,11 +343,11 @@ public class AccrualBasedAccountingProcessorForLoan implements AccountingProcess
      * 
      * <b>Fees:</b> Debit <i>Fees Receivable</i> and credit <i>Income from
      * Fees</i> <br/>
-     * 
-     * <b>Penalties:</b> Debit <i>Penalties Receivable</i> and credit <i>Income
-     * from Penalties</i>
-     * 
-     * Also handles reversals for both fees and payment applications
+     *
+     * <b>Penalties:</b> No entry - penalties are always recognized on a cash
+     * basis, never accrued, regardless of the loan product's accounting rule
+     *
+     * Also handles reversals for fee applications
      * 
      * @param loanDTO
      * @param loanTransactionDTO
@@ -364,7 +365,6 @@ public class AccrualBasedAccountingProcessorForLoan implements AccountingProcess
         final Date transactionDate = loanTransactionDTO.getTransactionDate();
         final BigDecimal interestAmount = loanTransactionDTO.getInterest();
         final BigDecimal feesAmount = loanTransactionDTO.getFees();
-        final BigDecimal penaltiesAmount = loanTransactionDTO.getPenalties();
         final boolean isReversed = loanTransactionDTO.isReversed();
         final Long paymentTypeId = loanTransactionDTO.getPaymentTypeId();
 
@@ -380,14 +380,9 @@ public class AccrualBasedAccountingProcessorForLoan implements AccountingProcess
                     ACCRUAL_ACCOUNTS_FOR_LOAN.FEES_RECEIVABLE.getValue(), ACCRUAL_ACCOUNTS_FOR_LOAN.INCOME_FROM_FEES.getValue(),
                     loanProductId, loanId, transactionId, transactionDate, feesAmount, isReversed, loanTransactionDTO.getFeePayments());
         }
-        // create journal entries for the penalties application (or reversal)
-        if (penaltiesAmount != null && !(penaltiesAmount.compareTo(BigDecimal.ZERO) == 0)) {
-
-            this.helper.createAccrualBasedJournalEntriesAndReversalsForLoanCharges(office, currencyCode,
-                    ACCRUAL_ACCOUNTS_FOR_LOAN.PENALTIES_RECEIVABLE.getValue(), ACCRUAL_ACCOUNTS_FOR_LOAN.INCOME_FROM_PENALTIES.getValue(),
-                    loanProductId, loanId, transactionId, transactionDate, penaltiesAmount, isReversed,
-                    loanTransactionDTO.getPenaltyPayments());
-        }
+        // Penalties are always recognized on a cash basis, regardless of the loan product's accounting rule:
+        // no journal entry is posted here, income is recognized directly on collection (see
+        // createJournalEntriesForRepaymentsAndWriteOffs).
     }
 
     private void createJournalEntriesForRefund(final LoanDTO loanDTO, final LoanTransactionDTO loanTransactionDTO, final Office office) {
