@@ -19,10 +19,10 @@
 package org.apache.fineract.organisation.teller.service;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.fineract.evoke.service.CountHelper;
 import org.apache.fineract.infrastructure.core.domain.JdbcSupport;
 import org.apache.fineract.infrastructure.core.exception.UnrecognizedQueryParamException;
 import org.apache.fineract.infrastructure.core.service.Page;
-import org.apache.fineract.infrastructure.core.service.PaginationHelper;
 import org.apache.fineract.infrastructure.core.service.RoutingDataSource;
 import org.apache.fineract.infrastructure.core.service.SearchParameters;
 import org.apache.fineract.infrastructure.security.service.PlatformSecurityContext;
@@ -60,6 +60,7 @@ import java.time.ZoneId;
 import java.util.Collection;
 import java.util.Date;
 import java.util.Iterator;
+import java.util.List;
 
 @Service
 public class TellerManagementReadPlatformServiceImpl implements TellerManagementReadPlatformService {
@@ -71,7 +72,6 @@ public class TellerManagementReadPlatformServiceImpl implements TellerManagement
     private final OfficeReadPlatformService officeReadPlatformService;
     private final StaffReadPlatformService staffReadPlatformService;
     private final CurrencyReadPlatformService currencyReadPlatformService;
-    private final PaginationHelper<CashierTransactionData> paginationHelper = new PaginationHelper<>();
     private final ColumnValidator columnValidator;
 
     @Autowired
@@ -551,15 +551,14 @@ public class TellerManagementReadPlatformServiceImpl implements TellerManagement
                 sql = sql + " offset " + searchParameters.getOffset();
             }
         }
-        final String sqlCountRows = "SELECT FOUND_ROWS()";
-        // return this.jdbcTemplate.query(sql, ctm, new Object[] { cashierId,
-        // currencyCode, hierarchySearchString, cashierId, currencyCode,
-        // hierarchySearchString, cashierId, currencyCode,
-        // hierarchySearchString, cashierId, currencyCode, hierarchySearchString
-        // });
+        // FOUND_ROWS() needs SQL_CALC_FOUND_ROWS on the fetch query, which this query does not use.
+        // Count the full result set (limit/offset stripped) instead, as fli-live does.
+        final String sqlCountRows = CountHelper.countQueryResult(sql);
         Object[] params = new Object[] { cashierId, currencyCode, hierarchySearchString, cashierId, currencyCode, hierarchySearchString,
                 cashierId, currencyCode, hierarchySearchString, cashierId, currencyCode, hierarchySearchString };
-        return this.paginationHelper.fetchPage(this.jdbcTemplate, sqlCountRows, sql, params, ctm);
+        final List<CashierTransactionData> items = this.jdbcTemplate.query(sql, ctm, params);
+        final int totalFilteredRecords = this.jdbcTemplate.queryForObject(sqlCountRows, Integer.class, params);
+        return new Page<>(items, totalFilteredRecords);
     }
 
     private static final class CashierMapper implements RowMapper<CashierData> {
