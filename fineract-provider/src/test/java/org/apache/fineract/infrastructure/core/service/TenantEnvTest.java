@@ -46,7 +46,7 @@ public class TenantEnvTest {
         assertFalse(env.isShared());
         assertEquals("db.fli", env.get(HOST, "default"));
         assertEquals("db.fli", env.get(HOST, "anyone"));
-        assertEquals("db.fli", env.get(HOST, null));
+        assertEquals("db.fli", env.get(HOST, (String) null));
     }
 
     @Test
@@ -55,7 +55,7 @@ public class TenantEnvTest {
         assertTrue(env.isShared());
         assertEquals("db.fli", env.get(HOST, "default"));
         assertNull(env.get(HOST, "acme"));
-        assertNull("a thread without a tenant gets nothing", env.get(HOST, null));
+        assertNull("a thread without a tenant gets nothing", env.get(HOST, (String) null));
     }
 
     @Test
