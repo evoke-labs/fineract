@@ -19,6 +19,7 @@
 package org.apache.fineract.infrastructure.core.service;
 
 import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenant;
+import org.slf4j.MDC;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.util.Assert;
 
@@ -28,6 +29,7 @@ import org.springframework.util.Assert;
 public class ThreadLocalContextUtil {
 
     public static final String CONTEXT_TENANTS = "tenants";
+    private static final String TENANT_IN_LOG = "tenant";
 
     private static final ThreadLocal<String> contextHolder = new ThreadLocal<>();
 
@@ -40,6 +42,10 @@ public class ThreadLocalContextUtil {
     public static void setTenant(final FineractPlatformTenant tenant) {
         Assert.notNull(tenant, "tenant cannot be null");
         tenantcontext.set(tenant);
+        if (TenantEnv.process().isShared()) {
+            // logback.xml writes this before the message
+            MDC.put(TENANT_IN_LOG, "[" + tenant.getTenantIdentifier() + "] ");
+        }
     }
 
     public static FineractPlatformTenant getTenant() {
@@ -73,6 +79,14 @@ public class ThreadLocalContextUtil {
 
     public static void clearTenant() {
         tenantcontext.remove();
+        MDC.remove(TENANT_IN_LOG);
+    }
+
+    /** At the end of a request: the thread goes on to a request of another tenant, and takes nothing along. */
+    public static void clearRequest() {
+        clearTenant();
+        authTokenContext.remove();
+        clearBypassMakerChecker();
     }
 
     public static String getDataSourceContext() {
