@@ -85,6 +85,14 @@ public class TenantDatabaseTest {
     }
 
     @Test
+    public void aDatabaseThatDoesNotAnswerHoldsNobodyUpInASharedProcess() {
+        final TenantEnv shared = env(TenantEnv.OWNER, "default");
+        assertEquals("row_db?connectTimeout=10000", TenantDatabase.of(tenant("acme", "row_pass"), shared).nameInUrl());
+        assertEquals("row_db", TenantDatabase.of(tenant("default", "row_pass"), shared).nameInUrl());
+        assertEquals("row_db", TenantDatabase.of(tenant("acme", "row_pass"), env()).nameInUrl());
+    }
+
+    @Test
     public void itsTextDoesNotHoldThePassword() {
         assertEquals("row_user at row.host:3307/row_db", TenantDatabase.of(tenant("acme", "row_pass"), env()).toString());
     }

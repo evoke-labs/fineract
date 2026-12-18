@@ -155,11 +155,15 @@ public class BasicAuthTenantDetailsServiceJdbc implements BasicAuthTenantDetails
     private FineractPlatformTenant readTenant(final String tenantIdentifier, final boolean isReport) {
         final TenantMapper rm = new TenantMapper(isReport);
         final String sql = "select  " + rm.schema() + " where t.identifier = ?";
+        final FineractPlatformTenant tenant;
         try {
-            return this.jdbcTemplate.queryForObject(sql, rm, new Object[] { tenantIdentifier });
+            tenant = this.jdbcTemplate.queryForObject(sql, rm, new Object[] { tenantIdentifier });
         } catch (final IncorrectResultSizeDataAccessException notOne) {
             throw notValid(tenantIdentifier);
         }
+        // MySQL finds ACME too. The gateway in front, which may have a process of its own for a company, does not
+        if (TenantEnv.process().isShared() && !tenant.getTenantIdentifier().equals(tenantIdentifier)) { throw notValid(tenantIdentifier); }
+        return tenant;
     }
 
     private static InvalidTenantIdentiferException notValid(final String tenantIdentifier) {

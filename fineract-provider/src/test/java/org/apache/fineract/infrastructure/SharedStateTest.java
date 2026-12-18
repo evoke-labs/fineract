@@ -79,9 +79,11 @@ public class SharedStateTest {
         // filled while running, by company
         allow("by tenant identifier", "infrastructure.configuration.domain.ConfigurationDomainServiceJpa.configurations",
                 "organisation.monetary.domain.MoneyHelper.roundingModes");
-        allow("by the number of the tenant's connection", "infrastructure.core.service.TomcatJdbcDataSourcePerTenantService.pools");
+        allow("by the numbers of the tenant and of its connection", "infrastructure.core.service.TomcatJdbcDataSourcePerTenantService.pools");
         allow("by a name that holds the number of the tenant", "infrastructure.jobs.service.JobRegisterServiceImpl.schedulers");
         // about the process
+        allow("whether it has started", "infrastructure.core.service.TomcatJdbcDataSourcePerTenantService.hasStarted");
+        allow("only to be closed", "infrastructure.core.service.TomcatJdbcDataSourcePerTenantService.replaced");
         allow("a process with several companies does not use it", "organisation.monetary.domain.MoneyHelper.roundingMode");
         allow("whether caches are on, for the whole process: they are off",
                 "infrastructure.cache.service.RuntimeDelegatingCacheManager.currentCacheManager");

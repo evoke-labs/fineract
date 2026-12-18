@@ -82,7 +82,7 @@ public class TenantDatabaseUpgradeService {
             final TenantDatabase database = TenantDatabase.of(tenant);
             // @sl-change
 //                String connectionProtocol = driverConfig.constructProtocol("fused-fli", connection.getSchemaServerPort(), connection.getSchemaName()) ;
-            String connectionProtocol = driverConfig.constructProtocol(database.host(), database.port(), database.name()) ;
+            String connectionProtocol = driverConfig.constructProtocol(database.host(), database.port(), database.nameInUrl()) ;
 
             DriverDataSource source = new DriverDataSource(driverConfig.getDriverClassName(), connectionProtocol, database.username(), database.password()) ;
             flyway.setDataSource(source);

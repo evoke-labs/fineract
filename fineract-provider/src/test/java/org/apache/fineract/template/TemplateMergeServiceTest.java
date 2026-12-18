@@ -35,6 +35,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenant;
+import org.apache.fineract.infrastructure.core.service.SharedProcess;
+import org.apache.fineract.infrastructure.core.service.ThreadLocalContextUtil;
 import org.apache.fineract.organisation.monetary.domain.MonetaryCurrency;
 import org.apache.fineract.organisation.monetary.domain.MoneyHelper;
 import org.apache.fineract.portfolio.loanaccount.LoanScheduleTestDataHelper;
@@ -123,20 +126,33 @@ public class TemplateMergeServiceTest {
         assertEquals("my client", this.tms.compile(templateWithMapper("{{name}}", "{{between}}"), mine));
     }
 
-    /** Answers on 127.0.0.1 and keeps the login that came with each request. */
+    /** Answers on 127.0.0.1 and keeps the login and the tenant that came with each request. */
     private static final class Listener implements AutoCloseable {
 
         private final HttpServer server;
         private final List<String> logins = new ArrayList<>();
+        private final List<String> tenants = new ArrayList<>();
 
         Listener() throws IOException {
+            this(false);
+        }
+
+        /** asksForALogin: it refuses a request that has none, as Fineract does. */
+        Listener(final boolean asksForALogin) throws IOException {
             this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             this.server.createContext("/", call -> {
-                this.logins.add(call.getRequestHeaders().getFirst("Authorization"));
-                call.getResponseHeaders().add("Content-Type", "text/plain");
-                final byte[] body = "ok".getBytes(Charsets.UTF_8);
-                call.sendResponseHeaders(200, body.length);
-                call.getResponseBody().write(body);
+                final String login = call.getRequestHeaders().getFirst("Authorization");
+                this.logins.add(login);
+                this.tenants.add(call.getRequestHeaders().getFirst("Fineract-Platform-TenantId"));
+                if (asksForALogin && login == null) {
+                    call.getResponseHeaders().add("WWW-Authenticate", "Basic realm=\"x\"");
+                    call.sendResponseHeaders(401, -1);
+                } else {
+                    call.getResponseHeaders().add("Content-Type", "text/plain");
+                    final byte[] body = "ok".getBytes(Charsets.UTF_8);
+                    call.sendResponseHeaders(200, body.length);
+                    call.getResponseBody().write(body);
+                }
                 call.close();
             });
             this.server.start();
@@ -160,6 +176,34 @@ public class TemplateMergeServiceTest {
 
     private static String basic(final String login) {
         return "Basic " + Base64.getEncoder().encodeToString(login.getBytes(Charsets.UTF_8));
+    }
+
+    // a template may name Fineract by another address than the request came to (localhost, a service)
+    @Test
+    public void aProcessForOneCompanySignsInWhereItIsAskedTo() throws Exception {
+        signIn("a", "b");
+        try (Listener elsewhere = new Listener(true); Listener fineract = new Listener()) {
+            assertEquals("ok", this.tms.compile(templateWithMapper("{{data.src}}", elsewhere.url() + "x"), scopesOf(fineract.url())));
+            assertEquals(Arrays.asList(null, basic("a:b")), elsewhere.logins);
+        }
+    }
+
+    @Test
+    public void aSharedProcessSignsInAtItsOwnAddressOnlyAndNamesTheTenant() throws Exception {
+        signIn("a", "b");
+        SharedProcess.during(() -> {
+            ThreadLocalContextUtil.setTenant(new FineractPlatformTenant(2L, "acme", "Acme", "Asia/Colombo", null));
+            try (Listener elsewhere = new Listener(true); Listener fineract = new Listener(true)) {
+                this.tms.compile(templateWithMapper("{{data.src}}", elsewhere.url() + "x"), scopesOf(fineract.url()));
+                assertEquals(Collections.singletonList(null), elsewhere.logins);
+                // the row may have been copied from another company, with that company's name in it
+                final String copied = "clients/1?tenantIdentifier=default";
+                assertEquals("ok", this.tms.compile(templateWithMapper("{{data.src}}", copied), scopesOf(fineract.url())));
+                assertEquals(Collections.singletonList("acme"), fineract.tenants);
+            } finally {
+                ThreadLocalContextUtil.clearTenant();
+            }
+        });
     }
 
     @Test

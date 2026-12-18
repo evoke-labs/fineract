@@ -26,6 +26,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -72,11 +73,30 @@ public class TenantDataSourcePortFixService {
         this.jdbcTemplate = new JdbcTemplate(dataSource);
     }
 
+    /** A table that whoever adds a second company to the list puts there. */
+    private static final String SEVERAL = "several_companies";
+
+    private boolean isListForSeveral() {
+	try {
+		return jdbcTemplate.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '"
+				+ SEVERAL + "'", Integer.class) > 0;
+	} catch (final DataAccessException e) {
+		logger.warn("Could not see whether the tenant list is for several companies; going on as if it were not", e);
+		return false;
+	}
+    }
+
     public void fixUpTenantsSchemaServerPort() {
 	if (TenantEnv.process().isShared()) {
 		// it would give every tenant this process's own host and login
 		logger.info("No UPDATE made to tenant_server_connections, because several tenants are served: each row is its tenant's own");
 		return;
+	}
+	if (isListForSeveral()) {
+		// this process would serve every company from the one database in its environment, and the UPDATE below would
+		// put that database into every row
+		throw new IllegalStateException("This tenant list is for processes that serve several companies (it has the table " + SEVERAL
+				+ "). Set " + TenantEnv.OWNER + ", see docs/several-companies.md");
 	}
 	if (!enabled)  {
 		logger.info("No schema_server_port UPDATE made to tenant_server_connections table of the mifosplatform-tenants schema, because " + ENABLED + " = false");

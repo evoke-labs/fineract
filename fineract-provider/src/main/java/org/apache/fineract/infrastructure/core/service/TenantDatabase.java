@@ -34,13 +34,16 @@ public final class TenantDatabase {
     private final String name;
     private final String username;
     private final String password;
+    private final boolean mayBeAway;
 
-    private TenantDatabase(final String host, final String port, final String name, final String username, final String password) {
+    private TenantDatabase(final String host, final String port, final String name, final String username, final String password,
+            final boolean mayBeAway) {
         this.host = host;
         this.port = port;
         this.name = name;
         this.username = username;
         this.password = password;
+        this.mayBeAway = mayBeAway;
     }
 
     public static TenantDatabase of(final FineractPlatformTenant tenant) {
@@ -53,7 +56,8 @@ public final class TenantDatabase {
                 either(env.get("EVOKE_SQL_TENANT_PORT_OVERRIDE", tenant), row.getSchemaServerPort()),
                 either(env.get("EVOKE_SQL_TENANT_DB_NAME_OVERRIDE", tenant), row.getSchemaName()),
                 either(env.get("EVOKE_SQL_TENANT_USERNAME_OVERRIDE", tenant), row.getSchemaUsername()),
-                either(env.get("EVOKE_SQL_TENANT_PASSWORD_OVERRIDE", tenant), row.getSchemaPassword()));
+                either(env.get("EVOKE_SQL_TENANT_PASSWORD_OVERRIDE", tenant), row.getSchemaPassword()),
+                env.isShared() && !env.speaksFor(tenant));
     }
 
     private static String either(final String override, final String own) {
@@ -70,6 +74,14 @@ public final class TenantDatabase {
 
     public String name() {
         return this.name;
+    }
+
+    /**
+     * The name for the address of a connection. In a shared process a company's server that does not answer would
+     * otherwise hold up the start, and a thread for each of its requests, for minutes.
+     */
+    public String nameInUrl() {
+        return this.mayBeAway ? this.name + "?connectTimeout=10000" : this.name;
     }
 
     public String username() {

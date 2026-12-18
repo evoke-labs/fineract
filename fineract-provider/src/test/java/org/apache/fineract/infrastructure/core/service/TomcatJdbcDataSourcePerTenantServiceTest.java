@@ -23,8 +23,10 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import java.sql.SQLException;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Map;
 
@@ -44,6 +46,7 @@ public class TomcatJdbcDataSourcePerTenantServiceTest {
     private static final Map<String, String> ONE_COMPANY = Collections.emptyMap();
 
     private final DataSource tenantList = new DataSource();
+    private long now = 0;
 
     @After
     public void forgetTheTenant() {
@@ -51,7 +54,8 @@ public class TomcatJdbcDataSourcePerTenantServiceTest {
     }
 
     private TomcatJdbcDataSourcePerTenantService pools(final Map<String, String> env) {
-        final TomcatJdbcDataSourcePerTenantService pools = new TomcatJdbcDataSourcePerTenantService(this.tenantList, new TenantEnv(env));
+        final TomcatJdbcDataSourcePerTenantService pools = new TomcatJdbcDataSourcePerTenantService(this.tenantList, new TenantEnv(env),
+                () -> this.now);
         final JDBCDriverConfig driver = new JDBCDriverConfig();
         ReflectionTestUtils.setField(driver, "driverClassName", "com.mysql.jdbc.Driver");
         ReflectionTestUtils.setField(driver, "protocol", "jdbc");
@@ -60,11 +64,19 @@ public class TomcatJdbcDataSourcePerTenantServiceTest {
         return pools;
     }
 
-    private static DataSource poolOf(final TomcatJdbcDataSourcePerTenantService pools, final long connectionId, final String password) {
+    private static FineractPlatformTenant row(final long tenantId, final long connectionId, final String password) {
         final FineractPlatformTenantConnection connection = new FineractPlatformTenantConnection(connectionId, "row_db", "row.host", "3307",
                 "row_user", password, true, 0, 0L, false, 0, false, 0, 0, 0, 0, 0, 0, 0, 0, 1, false);
-        ThreadLocalContextUtil.setTenant(new FineractPlatformTenant(connectionId, "t" + connectionId, "A tenant", "Asia/Colombo", connection));
+        return new FineractPlatformTenant(tenantId, "t" + tenantId, "A tenant", "Asia/Colombo", connection);
+    }
+
+    private static DataSource poolOf(final TomcatJdbcDataSourcePerTenantService pools, final FineractPlatformTenant tenant) {
+        ThreadLocalContextUtil.setTenant(tenant);
         return (DataSource) pools.retrieveDataSource();
+    }
+
+    private static DataSource poolOf(final TomcatJdbcDataSourcePerTenantService pools, final long connectionId, final String password) {
+        return poolOf(pools, row(connectionId, connectionId, password));
     }
 
     @Test
@@ -74,7 +86,7 @@ public class TomcatJdbcDataSourcePerTenantServiceTest {
         final DataSource two = poolOf(pools, 2, "b");
         assertNotSame(one, two);
         assertSame(one, poolOf(pools, 1, "a"));
-        assertEquals("jdbc:mysql://row.host:3307/row_db", one.getUrl());
+        assertEquals("jdbc:mysql://row.host:3307/row_db?connectTimeout=10000", one.getUrl());
         assertEquals("row_user", one.getUsername());
     }
 
@@ -85,8 +97,57 @@ public class TomcatJdbcDataSourcePerTenantServiceTest {
         final ConnectionPool opened = before.createPool();
         final DataSource after = poolOf(pools, 2, "new");
         assertNotSame(before, after);
-        assertTrue("the old pool is closed", opened.isClosed());
         assertSame(after, poolOf(pools, 2, "new"));
+        // somebody may have been given the old one a moment ago, and would open it again
+        this.now += 59_000;
+        poolOf(pools, 1, "a");
+        assertFalse(opened.isClosed());
+        this.now += 2_000;
+        poolOf(pools, 1, "a");
+        assertTrue("the old pool is closed a minute later, at the next call of any tenant", opened.isClosed());
+    }
+
+    @Test
+    public void aThreadWithAnOlderRowGetsTheNewPoolAndDoesNotBringTheOldOneBack() {
+        final TomcatJdbcDataSourcePerTenantService pools = pools(SHARED);
+        final FineractPlatformTenant older = row(2, 2, "old"); // a job that began before the change still has it
+        poolOf(pools, older);
+        final DataSource after = poolOf(pools, row(2, 2, "new"));
+        for (int i = 0; i < 3; i++) {
+            assertSame(after, poolOf(pools, older));
+            assertSame(after, poolOf(pools, row(2, 2, "new")));
+        }
+        assertEquals("new", after.getPoolProperties().getPassword());
+    }
+
+    @Test
+    public void twoTenantsNeverShareAPool() {
+        for (final Map<String, String> env : Arrays.asList(SHARED, ONE_COMPANY)) {
+            final TomcatJdbcDataSourcePerTenantService pools = pools(env);
+            // tenants without a database for reports all have 0 as the number of that connection
+            final FineractPlatformTenant one = row(1, 0, "a");
+            final FineractPlatformTenant two = row(2, 0, "b");
+            assertEquals("b", poolOf(pools, two).getPoolProperties().getPassword());
+            assertEquals("a", poolOf(pools, one).getPoolProperties().getPassword());
+            assertEquals("b", poolOf(pools, two).getPoolProperties().getPassword());
+        }
+    }
+
+    @Test
+    public void aThreadWithoutATenantIsRefusedOnceASharedProcessHasStarted() {
+        final TomcatJdbcDataSourcePerTenantService shared = pools(SHARED);
+        final TomcatJdbcDataSourcePerTenantService single = pools(ONE_COMPANY);
+        ThreadLocalContextUtil.clearTenant();
+        assertSame("while it starts, the ORM looks at the list's database", this.tenantList, shared.retrieveDataSource());
+        shared.onApplicationEvent(null);
+        single.onApplicationEvent(null);
+        assertSame(this.tenantList, single.retrieveDataSource());
+        try {
+            shared.retrieveDataSource();
+            fail("it was given a database");
+        } catch (final IllegalStateException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("No tenant"));
+        }
     }
 
     @Test

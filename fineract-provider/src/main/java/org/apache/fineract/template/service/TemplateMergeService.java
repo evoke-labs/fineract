@@ -36,6 +36,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Map.Entry;
 
+import org.apache.fineract.infrastructure.core.service.TenantEnv;
 import org.apache.fineract.infrastructure.core.service.ThreadLocalContextUtil;
 import org.apache.fineract.template.domain.Template;
 import org.apache.fineract.template.domain.TemplateFunctions;
@@ -96,7 +97,7 @@ public class TemplateMergeService {
                 }
                 final boolean isFineract = url.startsWith(String.valueOf(scopes.get("BASE_URI")));
                 try {
-                    scopes.put(entry.getKey(), getMapFromUrl(url, isFineract ? loginFor(authToken) : null));
+                    scopes.put(entry.getKey(), getMapFromUrl(url, loginFor(authToken), isFineract));
                 } catch (final IOException e) {
                 	logger.error("getCompiledMapFromMappers() failed", e);
                 }
@@ -111,8 +112,12 @@ public class TemplateMergeService {
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, Object> getMapFromUrl(final String url, final String login) throws MalformedURLException, IOException {
-        final HttpURLConnection connection = getConnection(url, login);
+    private Map<String, Object> getMapFromUrl(final String url, final String login, final boolean isFineract) throws MalformedURLException, IOException {
+        HttpURLConnection connection = getConnection(url, isFineract ? login : null);
+        // a process for one company signs in wherever it is asked to: a template may name Fineract by another address
+        if (!isFineract && !TenantEnv.process().isShared() && connection.getResponseCode() == HttpURLConnection.HTTP_UNAUTHORIZED) {
+            connection = getConnection(url, login);
+        }
 
         final String response = getStringFromInputStream(connection.getInputStream());
         HashMap<String, Object> result = new HashMap<>();
@@ -125,8 +130,8 @@ public class TemplateMergeService {
     }
 
     /**
-     * login: for Fineract only, or null. It is sent as a header: Java's own Authenticator is one for the whole process,
-     * and Java goes on using a login that worked for every later call to the same address.
+     * login: or null. It is sent as a header: Java's own Authenticator is one for the whole process, and Java goes on
+     * using a login that worked for every later call to the same address.
      */
     private HttpURLConnection getConnection(final String url, final String login) {
         HttpURLConnection connection = null;
@@ -134,6 +139,10 @@ public class TemplateMergeService {
             connection = (HttpURLConnection) new URL(url).openConnection();
             if (login != null) {
                 connection.setRequestProperty("Authorization", "Basic " + login);
+                // it wins over a tenantIdentifier in the address, which a copied template may have from another company
+                if (TenantEnv.process().isShared()) {
+                    connection.setRequestProperty("Fineract-Platform-TenantId", ThreadLocalContextUtil.getTenant().getTenantIdentifier());
+                }
             }
             TrustModifier.relaxHostChecking(connection);
 
