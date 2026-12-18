@@ -46,8 +46,9 @@ public class ThreadLocalContextUtil {
         return tenantcontext.get();
     }
 
+    /** Whether the tenant of this thread is on Vitess, where reads are sent to the replicas. */
     public static Boolean getVTReplicaMode() {
-        String replicaMode = System.getenv("EVOKE_VITESS_REPLICA_MODE");
+        String replicaMode = TenantEnv.process().get("EVOKE_VITESS_REPLICA_MODE", getTenant());
 
         if (replicaMode != null && !replicaMode.isEmpty()) {
             try {

@@ -20,6 +20,7 @@ package org.apache.fineract.infrastructure.core.boot.db;
 
 import javax.sql.DataSource;
 
+import org.apache.fineract.infrastructure.core.service.TenantEnv;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -72,6 +73,11 @@ public class TenantDataSourcePortFixService {
     }
 
     public void fixUpTenantsSchemaServerPort() {
+	if (TenantEnv.process().isShared()) {
+		// it would give every tenant this process's own host and login
+		logger.info("No UPDATE made to tenant_server_connections, because several tenants are served: each row is its tenant's own");
+		return;
+	}
 	if (!enabled)  {
 		logger.info("No schema_server_port UPDATE made to tenant_server_connections table of the mifosplatform-tenants schema, because " + ENABLED + " = false");
 		return;

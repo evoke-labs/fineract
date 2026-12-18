@@ -79,30 +79,12 @@ public class TenantDatabaseUpgradeService {
         if (connection.isAutoUpdateEnabled()) {
             final Flyway flyway = new Flyway();
 
-            String host = connection.getSchemaServer();
-            String envHost = System.getenv("EVOKE_SQL_TENANT_HOST_OVERRIDE");
-            if (envHost != null && !envHost.isEmpty()) host = envHost;
-
-            String port = connection.getSchemaServerPort();
-            String envPort = System.getenv("EVOKE_SQL_TENANT_PORT_OVERRIDE");
-            if (envPort != null && !envPort.isEmpty()) port = envPort;
-
-            String dbName = connection.getSchemaName();
-            String envDbName = System.getenv("EVOKE_SQL_TENANT_DB_NAME_OVERRIDE");
-            if (envDbName != null && !envDbName.isEmpty()) dbName = envDbName;
+            final TenantDatabase database = TenantDatabase.of(tenant);
             // @sl-change
 //                String connectionProtocol = driverConfig.constructProtocol("fused-fli", connection.getSchemaServerPort(), connection.getSchemaName()) ;
-            String connectionProtocol = driverConfig.constructProtocol(host, port, dbName) ;
+            String connectionProtocol = driverConfig.constructProtocol(database.host(), database.port(), database.name()) ;
 
-            String dbUsername =  connection.getSchemaUsername();
-            String envUsername = System.getenv("EVOKE_SQL_TENANT_USERNAME_OVERRIDE");
-            if (envUsername != null && !envUsername.isEmpty()) dbUsername = envUsername;
-
-            String dbPassword =  connection.getSchemaPassword();
-            String envPassword = System.getenv("EVOKE_SQL_TENANT_PASSWORD_OVERRIDE");
-            if (envPassword != null && !envPassword.isEmpty()) dbPassword = envPassword;
-
-            DriverDataSource source = new DriverDataSource(driverConfig.getDriverClassName(), connectionProtocol, dbUsername, dbPassword) ;
+            DriverDataSource source = new DriverDataSource(driverConfig.getDriverClassName(), connectionProtocol, database.username(), database.password()) ;
             flyway.setDataSource(source);
             flyway.setLocations("sql/migrations/core_db");
             flyway.setOutOfOrder(true);
@@ -110,7 +92,7 @@ public class TenantDatabaseUpgradeService {
                 flyway.migrate();
             } catch (FlywayException e) {
                 String betterMessage = e.getMessage() + "; for Tenant DB URL: " + connectionProtocol + ", username: "
-                        + dbUsername;
+                        + database.username();
                 throw new FlywayException(betterMessage, e.getCause());
             }
         }

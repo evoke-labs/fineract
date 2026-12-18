@@ -72,7 +72,7 @@ public class TomcatJdbcDataSourcePerTenantService implements RoutingDataSourceSe
                 if (this.tenantToDataSourceMap.containsKey(tenantConnection.getConnectionId())) {
                     tenantDataSource = this.tenantToDataSourceMap.get(tenantConnection.getConnectionId());
                 } else {
-                    tenantDataSource = createNewDataSourceFor(tenantConnection);
+                    tenantDataSource = createNewDataSourceFor(tenantConnection, TenantDatabase.of(tenant));
                     this.tenantToDataSourceMap.put(tenantConnection.getConnectionId(), tenantDataSource);
                 }
             }
@@ -82,19 +82,19 @@ public class TomcatJdbcDataSourcePerTenantService implements RoutingDataSourceSe
     }
 
     // creates the data source oltp and report databases
-    private DataSource createNewDataSourceFor(final FineractPlatformTenantConnection tenantConnectionObj) {
+    private DataSource createNewDataSourceFor(final FineractPlatformTenantConnection tenantConnectionObj, final TenantDatabase database) {
         // see
         // http://www.tomcatexpert.com/blog/2010/04/01/configuring-jdbc-pool-high-concurrency
 
         // see also org.apache.fineract.DataSourceProperties.setDefaults()
-    	 String jdbcUrl = this.driverConfig.constructProtocol(tenantConnectionObj.getSchemaServer(), tenantConnectionObj.getSchemaServerPort(), tenantConnectionObj.getSchemaName()) ;
+    	 String jdbcUrl = this.driverConfig.constructProtocol(database.host(), database.port(), database.name()) ;
         //final String jdbcUrl = tenantConnectionObj.databaseURL();
         final PoolConfiguration poolConfiguration = new PoolProperties();
         poolConfiguration.setDriverClassName(this.driverConfig.getDriverClassName());
         poolConfiguration.setName(tenantConnectionObj.getSchemaName() + "_pool");
         poolConfiguration.setUrl(jdbcUrl);
-        poolConfiguration.setUsername(tenantConnectionObj.getSchemaUsername());
-        poolConfiguration.setPassword(tenantConnectionObj.getSchemaPassword());
+        poolConfiguration.setUsername(database.username());
+        poolConfiguration.setPassword(database.password());
 
         poolConfiguration.setInitialSize(tenantConnectionObj.getInitialSize());
 

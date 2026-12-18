@@ -65,21 +65,11 @@ public class JDBCDriverConfig {
     	return this.port ;
     }
     
+    /** Only joins its arguments: what a tenant's own are is decided in TenantDatabase. */
     public String constructProtocol(String schemaServer, String schemaServerPort, String schemaName) {
-		String host = schemaServer;
-		String envHost = System.getenv("EVOKE_SQL_TENANT_HOST_OVERRIDE");
-		if (envHost != null && !envHost.isEmpty()) host = envHost;
-
-		String port = schemaServerPort;
-		String envPort = System.getenv("EVOKE_SQL_TENANT_PORT_OVERRIDE");
-		if (envPort != null && !envPort.isEmpty()) port = envPort;
-
-		String dbName = schemaName;
-		String envDbName = System.getenv("EVOKE_SQL_TENANT_DB_NAME_OVERRIDE");
-		if (envDbName != null && !envDbName.isEmpty()) dbName = envDbName;
 		// @sl-change
 //    	final String url = new StringBuilder(protocol).append(":").append(subProtocol).append("://").append("fused-fli").append(':').append(schemaServerPort).append('/').append(schemaName).toString();
-		final String url = new StringBuilder(protocol).append(":").append(subProtocol).append("://").append(host).append(':').append(port).append('/').append(dbName).toString();
+		final String url = new StringBuilder(protocol).append(":").append(subProtocol).append("://").append(schemaServer).append(':').append(schemaServerPort).append('/').append(schemaName).toString();
         return url;
     }
 

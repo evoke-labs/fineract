@@ -4,8 +4,8 @@ import org.apache.commons.lang.StringUtils;
 import org.apache.fineract.infrastructure.core.api.ApiParameterHelper;
 import org.apache.fineract.infrastructure.core.boot.JDBCDriverConfig;
 import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenant;
-import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenantConnection;
 import org.apache.fineract.infrastructure.core.exception.PlatformDataIntegrityException;
+import org.apache.fineract.infrastructure.core.service.TenantDatabase;
 import org.apache.fineract.infrastructure.core.service.ThreadLocalContextUtil;
 import org.apache.fineract.infrastructure.report.annotation.ReportService;
 import org.apache.fineract.infrastructure.report.service.ReportingProcessService;
@@ -158,8 +158,8 @@ public class PentahoReportingProcessServiceImpl implements ReportingProcessServi
          }
 
          FineractPlatformTenant tenant = ThreadLocalContextUtil.getTenant();
-         FineractPlatformTenantConnection tenantConnection = tenant.getConnection();
-         String tenantUrl = this.driverConfig.constructProtocol(tenantConnection.getSchemaServer(), tenantConnection.getSchemaServerPort(), tenantConnection.getSchemaName());
+         TenantDatabase database = TenantDatabase.of(tenant);
+         String tenantUrl = this.driverConfig.constructProtocol(database.host(), database.port(), database.name());
          String userhierarchy = currentUser.getOffice().getHierarchy();
          logger.info("db URL:" + tenantUrl + "      userhierarchy:" + userhierarchy);
          rptParamValues.put("userhierarchy", userhierarchy);
@@ -167,8 +167,8 @@ public class PentahoReportingProcessServiceImpl implements ReportingProcessServi
          logger.info("db URL:" + tenantUrl + "      userid:" + userid);
          rptParamValues.put("userid", userid);
          rptParamValues.put("tenantUrl", tenantUrl);
-         rptParamValues.put("username", tenantConnection.getSchemaUsername());
-         rptParamValues.put("password", tenantConnection.getSchemaPassword());
+         rptParamValues.put("username", database.username());
+         rptParamValues.put("password", database.password());
       } catch (Exception var13) {
          logger.error("error.msg.reporting.error:" + var13.getMessage());
          throw new PlatformDataIntegrityException("error.msg.reporting.error", var13.getMessage(), new Object[0]);
