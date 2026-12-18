@@ -21,10 +21,11 @@ package org.apache.fineract.infrastructure.jobs.service;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.TimeZone;
+import java.util.concurrent.ConcurrentHashMap;
 
 import javax.annotation.PostConstruct;
 
@@ -87,7 +88,8 @@ public class JobRegisterServiceImpl implements JobRegisterService, ApplicationLi
     private SchedulerStopListener schedulerStopListener;
     private SchedulerTriggerListener globalSchedulerTriggerListener;
 
-    private final HashMap<String, Scheduler> schedulers = new HashMap<>(4);
+    // by name, which holds the number of the tenant
+    private final Map<String, Scheduler> schedulers = new ConcurrentHashMap<>(4);
 
     @Autowired
     public void setApplicationContext(ApplicationContext applicationContext) {
@@ -168,7 +170,8 @@ public class JobRegisterServiceImpl implements JobRegisterService, ApplicationLi
             final Scheduler scheduler = this.schedulers.get(schedulerName);
             if (scheduler == null || !scheduler.checkExists(jobKey)) {
                 final JobDetail jobDetail = createJobDetail(scheduledJobDetail);
-                final String tempSchedulerName = "temp" + scheduledJobDetail.getId();
+                // two tenants can run the job with the same number at the same moment
+                final String tempSchedulerName = "temp" + ThreadLocalContextUtil.getTenant().getId() + "_" + scheduledJobDetail.getId();
                 final Scheduler tempScheduler = createScheduler(tempSchedulerName, 1, schedulerJobListener, schedulerStopListener);
                 tempScheduler.addJob(jobDetail, true);
                 jobDataMap.put(SchedulerServiceConstants.SCHEDULER_NAME, tempSchedulerName);

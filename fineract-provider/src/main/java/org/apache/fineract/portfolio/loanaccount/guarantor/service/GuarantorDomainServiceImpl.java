@@ -73,7 +73,9 @@ public class GuarantorDomainServiceImpl implements GuarantorDomainService {
     private final AccountTransfersWritePlatformService accountTransfersWritePlatformService;
     private final BusinessEventNotifierService businessEventNotifierService;
     private final DepositAccountOnHoldTransactionRepository depositAccountOnHoldTransactionRepository;
-    private final Map<Long, Long> releaseLoanIds = new HashMap<>(2);
+    // loan -> guarantor funding that is being recovered, while this thread makes the transfer: another company, or
+    // another request, can have a loan with the same number at the same moment
+    private final ThreadLocal<Map<Long, Long>> releaseLoanIds = ThreadLocal.withInitial(() -> new HashMap<>(2));
     private final SavingsAccountAssembler savingsAccountAssembler;
     
 
@@ -251,7 +253,7 @@ public class GuarantorDomainServiceImpl implements GuarantorDomainService {
                 if (guarantorFundingDetails.getStatus().isActive()) {
                     final SavingsAccount fromSavingsAccount = guarantorFundingDetails.getLinkedSavingsAccount();
                     final Long fromAccountId = fromSavingsAccount.getId();
-                    releaseLoanIds.put(loanId, guarantorFundingDetails.getId());
+                    releaseLoanIds.get().put(loanId, guarantorFundingDetails.getId());
                     try {
                         BigDecimal remainingAmount = guarantorFundingDetails.getAmountRemaining();
                         if (loan.getGuaranteeAmount().compareTo(loan.getPrincpal().getAmount()) == 1) {
@@ -265,7 +267,7 @@ public class GuarantorDomainServiceImpl implements GuarantorDomainService {
                                 isExceptionForBalanceCheck);
                         transferAmount(accountTransferDTO);
                     } finally {
-                        releaseLoanIds.remove(loanId);
+                        releaseLoanIds.get().remove(loanId);
                     }
                 }
             }
@@ -476,7 +478,7 @@ public class GuarantorDomainServiceImpl implements GuarantorDomainService {
      */
     private void completeGuarantorFund(final LoanTransaction loanTransaction) {
         Loan loan = loanTransaction.getLoan();
-        GuarantorFundingDetails guarantorFundingDetails = this.guarantorFundingRepository.findOne(releaseLoanIds.get(loan.getId()));
+        GuarantorFundingDetails guarantorFundingDetails = this.guarantorFundingRepository.findOne(releaseLoanIds.get().get(loan.getId()));
         if (guarantorFundingDetails != null) {
             BigDecimal amountForRelease = loanTransaction.getAmount(loan.getCurrency()).getAmount();
             BigDecimal guarantorGuarantee = amountForRelease;
@@ -569,7 +571,7 @@ public class GuarantorDomainServiceImpl implements GuarantorDomainService {
             Object entity = businessEventEntity.get(BUSINESS_ENTITY.LOAN_TRANSACTION);
             if (entity instanceof LoanTransaction) {
                 LoanTransaction loanTransaction = (LoanTransaction) entity;
-                if (releaseLoanIds.containsKey(loanTransaction.getLoan().getId())) {
+                if (releaseLoanIds.get().containsKey(loanTransaction.getLoan().getId())) {
                     completeGuarantorFund(loanTransaction);
                 } else {
                     releaseGuarantorFunds(loanTransaction);

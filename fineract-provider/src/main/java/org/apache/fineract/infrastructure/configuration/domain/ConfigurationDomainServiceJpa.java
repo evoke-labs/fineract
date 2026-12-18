@@ -19,8 +19,8 @@
 package org.apache.fineract.infrastructure.configuration.domain;
 
 import java.util.Date;
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.apache.commons.lang.StringUtils;
 import org.apache.fineract.infrastructure.cache.domain.CacheType;
@@ -41,7 +41,8 @@ public class ConfigurationDomainServiceJpa implements ConfigurationDomainService
     private final PermissionRepository permissionRepository;
     private final GlobalConfigurationRepositoryWrapper globalConfigurationRepository;
     private final PlatformCacheRepository cacheTypeRepository;
-    private static Map<String, GlobalConfigurationPropertyData> configurations = new HashMap<>();
+    // by tenant identifier and name; filled by many threads at once
+    private static final Map<String, GlobalConfigurationPropertyData> configurations = new ConcurrentHashMap<>();
 
     @Autowired
     public ConfigurationDomainServiceJpa(final PermissionRepository permissionRepository,
@@ -290,10 +291,11 @@ public class ConfigurationDomainServiceJpa implements ConfigurationDomainService
     private GlobalConfigurationPropertyData getGlobalConfigurationPropertyData(final String propertyName) {
         String identifier = ThreadLocalContextUtil.getTenant().getTenantIdentifier();
         String key = identifier + "_" + propertyName;
-        if (!configurations.containsKey(key)) {
-            GlobalConfigurationProperty configuration = this.globalConfigurationRepository.findOneByNameWithNotFoundDetection(propertyName);
-            configurations.put(key, configuration.toData());
+        GlobalConfigurationPropertyData property = configurations.get(key);
+        if (property == null) {
+            property = this.globalConfigurationRepository.findOneByNameWithNotFoundDetection(propertyName).toData();
+            configurations.put(key, property);
         }
-        return configurations.get(key);
+        return property;
     }
 }

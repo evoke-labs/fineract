@@ -35,7 +35,7 @@ public final class TenantEnv {
     public static final String OWNER = "EVOKE_ENV_TENANT";
     private static final String NOBODY = "none";
 
-    private static final TenantEnv PROCESS = new TenantEnv(System.getenv());
+    private static TenantEnv process = new TenantEnv(System.getenv());
 
     private final Map<String, String> env;
     private final String owner;
@@ -47,7 +47,7 @@ public final class TenantEnv {
     }
 
     public static TenantEnv process() {
-        return PROCESS;
+        return process;
     }
 
     /** Several companies are served by this process. */
