@@ -24,24 +24,26 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.StringReader;
 import java.io.StringWriter;
-import java.net.Authenticator;
 import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
-import java.net.PasswordAuthentication;
 import java.net.URL;
 import java.security.KeyManagementException;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Map.Entry;
 
+import org.apache.fineract.infrastructure.core.service.TenantEnv;
 import org.apache.fineract.infrastructure.core.service.ThreadLocalContextUtil;
 import org.apache.fineract.template.domain.Template;
 import org.apache.fineract.template.domain.TemplateFunctions;
 import org.codehaus.jackson.map.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
@@ -54,40 +56,33 @@ public class TemplateMergeService {
 	private final static Logger logger = LoggerFactory.getLogger(TemplateMergeService.class);
 	
 
-    // private final FromJsonHelper fromApiJsonHelper;
-    private Map<String, Object> scopes;
-    private String authToken;
-
-    // @Autowired
-    // public TemplateMergeService(final FromJsonHelper fromApiJsonHelper) {
-    // this.fromApiJsonHelper = fromApiJsonHelper;
-    //
-
-    public void setAuthToken(final String authToken) {
-        //final String auth = ThreadLocalContextUtil.getAuthToken();
-    	this.authToken =  authToken;
-    }
-    
-
+    /** Fills the template with the values of scopes, and calls Fineract with the login of the signed-in user. */
     public String compile(final Template template, final Map<String, Object> scopes) throws MalformedURLException, IOException {
-        this.scopes = scopes;
-        this.scopes.put("static", new TemplateFunctions());
+        return compile(template, scopes, null);
+    }
+
+    /**
+     * authToken: the login for calls to Fineract itself (Base64 of name:password), or null for the signed-in user's.
+     * This object is shared by all calls, so whatever belongs to one call is handed on and never kept.
+     */
+    public String compile(final Template template, final Map<String, Object> scopes, final String authToken) throws MalformedURLException,
+            IOException {
+        scopes.put("static", new TemplateFunctions());
         
         final MustacheFactory mf = new DefaultMustacheFactory();
         final Mustache mustache = mf.compile(new StringReader(template.getText()), template.getName());
 
-        final Map<String, Object> mappers = getCompiledMapFromMappers(template.getMappersAsMap());
-        this.scopes.putAll(mappers);
+        addValuesOfMappers(template.getMappersAsMap(), scopes, authToken);
 
         expandMapArrays(scopes);
 
         final StringWriter stringWriter = new StringWriter();
-        mustache.execute(stringWriter, this.scopes);
+        mustache.execute(stringWriter, scopes);
 
         return stringWriter.toString();
     }
 
-	private Map<String, Object> getCompiledMapFromMappers(final Map<String, String> data) {
+	private void addValuesOfMappers(final Map<String, String> data, final Map<String, Object> scopes, final String authToken) {
         final MustacheFactory mf = new DefaultMustacheFactory();
 
         if (data != null) {
@@ -95,24 +90,34 @@ public class TemplateMergeService {
                 final Mustache mappersMustache = mf.compile(new StringReader(entry.getValue()), "");
                 final StringWriter stringWriter = new StringWriter();
 
-                mappersMustache.execute(stringWriter, this.scopes);
+                mappersMustache.execute(stringWriter, scopes);
                 String url = stringWriter.toString();
                 if (!url.startsWith("http")) {
-                    url = this.scopes.get("BASE_URI") + url;
+                    url = scopes.get("BASE_URI") + url;
                 }
+                final boolean isFineract = url.startsWith(String.valueOf(scopes.get("BASE_URI")));
                 try {
-                    this.scopes.put(entry.getKey(), getMapFromUrl(url));
+                    scopes.put(entry.getKey(), getMapFromUrl(url, loginFor(authToken), isFineract));
                 } catch (final IOException e) {
                 	logger.error("getCompiledMapFromMappers() failed", e);
                 }
             }
         }
-        return this.scopes;
+    }
+
+    private static String loginFor(final String authToken) {
+        if (authToken != null) { return authToken; }
+        final Authentication user = SecurityContextHolder.getContext().getAuthentication();
+        return Base64.getEncoder().encodeToString((user.getName() + ":" + user.getCredentials()).getBytes(StandardCharsets.UTF_8));
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, Object> getMapFromUrl(final String url) throws MalformedURLException, IOException {
-        final HttpURLConnection connection = getConnection(url);
+    private Map<String, Object> getMapFromUrl(final String url, final String login, final boolean isFineract) throws MalformedURLException, IOException {
+        HttpURLConnection connection = getConnection(url, isFineract ? login : null);
+        // a process for one company signs in wherever it is asked to: a template may name Fineract by another address
+        if (!isFineract && !TenantEnv.process().isShared() && connection.getResponseCode() == HttpURLConnection.HTTP_UNAUTHORIZED) {
+            connection = getConnection(url, login);
+        }
 
         final String response = getStringFromInputStream(connection.getInputStream());
         HashMap<String, Object> result = new HashMap<>();
@@ -124,24 +129,20 @@ public class TemplateMergeService {
         return result;
     }
 
-    private HttpURLConnection getConnection(final String url) {
-        if (this.authToken == null) {
-            final String name = SecurityContextHolder.getContext().getAuthentication().getName();
-            final String password = SecurityContextHolder.getContext().getAuthentication().getCredentials().toString();
-
-            Authenticator.setDefault(new Authenticator() {
-                @Override
-                protected PasswordAuthentication getPasswordAuthentication() {
-                    return new PasswordAuthentication(name, password.toCharArray());
-                }
-            });
-        }
-
+    /**
+     * login: or null. It is sent as a header: Java's own Authenticator is one for the whole process, and Java goes on
+     * using a login that worked for every later call to the same address.
+     */
+    private HttpURLConnection getConnection(final String url, final String login) {
         HttpURLConnection connection = null;
         try {
             connection = (HttpURLConnection) new URL(url).openConnection();
-            if (this.authToken != null) {
-                connection.setRequestProperty("Authorization", "Basic " + this.authToken);
+            if (login != null) {
+                connection.setRequestProperty("Authorization", "Basic " + login);
+                // it wins over a tenantIdentifier in the address, which a copied template may have from another company
+                if (TenantEnv.process().isShared()) {
+                    connection.setRequestProperty("Fineract-Platform-TenantId", ThreadLocalContextUtil.getTenant().getTenantIdentifier());
+                }
             }
             TrustModifier.relaxHostChecking(connection);
 

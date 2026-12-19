@@ -39,6 +39,7 @@ import org.apache.fineract.infrastructure.core.data.CommandProcessingResult;
 import org.apache.fineract.infrastructure.core.domain.Base64EncodedImage;
 import org.apache.fineract.infrastructure.core.serialization.DefaultToApiJsonSerializer;
 import org.apache.fineract.infrastructure.core.service.RoutingDataSource;
+import org.apache.fineract.infrastructure.core.service.TenantEnv;
 import org.apache.fineract.infrastructure.core.service.ThreadLocalContextUtil;
 import org.apache.fineract.infrastructure.documentmanagement.contentrepository.ContentRepositoryUtils;
 import org.apache.fineract.infrastructure.documentmanagement.contentrepository.ContentRepositoryUtils.IMAGE_FILE_EXTENSION;
@@ -142,7 +143,9 @@ public class ImagesApiResource {
 
         final ImageData imageData = this.imageReadPlatformService.retrieveImage(entityName, entityId);
 
-        if (output != null && output.equals("fli_resize") && imageData.storageType().equals(StorageType.S3)) {
+        // FLI's resizer reads FLI's pictures only: any other tenant in this process gets the picture itself, below
+        final boolean hasResizer = TenantEnv.process().speaksFor(ThreadLocalContextUtil.getTenant());
+        if (output != null && output.equals("fli_resize") && hasResizer && imageData.storageType().equals(StorageType.S3)) {
             String resizedImageURL = "https://dq4uh6yx8i2sm.cloudfront.net/resize?key=" + imageData.location() + "&format=webp&q=" + (quality != null ? quality : "50");
             if (maxWidth != null) {
                 resizedImageURL = resizedImageURL + "&w=" + maxWidth;

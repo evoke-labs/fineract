@@ -25,6 +25,7 @@ public class FineractPlatformTenant {
     private final String name;
     private final String timezoneId;
     private final FineractPlatformTenantConnection connection;
+    private final long readAt = System.nanoTime();
 
     public FineractPlatformTenant(final Long id, final String tenantIdentifier, final String name,
             final String timezoneId, final FineractPlatformTenantConnection connection) {
@@ -53,5 +54,10 @@ public class FineractPlatformTenant {
 
     public FineractPlatformTenantConnection getConnection() {
         return connection;
+    }
+
+    /** A job or a thread can go on for long with a tenant as it was before its row in the tenant list changed. */
+    public boolean isReadAfter(final FineractPlatformTenant other) {
+        return this.readAt - other.readAt > 0;
     }
 }
