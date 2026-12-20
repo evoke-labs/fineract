@@ -19,16 +19,24 @@
 package org.apache.fineract.organisation.monetary.domain;
 
 import java.math.RoundingMode;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
 import javax.annotation.PostConstruct;
 
 import org.apache.fineract.infrastructure.configuration.domain.ConfigurationDomainService;
+import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenant;
+import org.apache.fineract.infrastructure.core.service.TenantEnv;
+import org.apache.fineract.infrastructure.core.service.ThreadLocalContextUtil;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 @Component
 public class MoneyHelper {
     
+    // each tenant's rule, by tenant identifier
+    private static final ConcurrentMap<String, RoundingMode> roundingModes = new ConcurrentHashMap<>();
+    // the rule of a single-company process, for a thread that does not know its tenant
     private static RoundingMode roundingMode = null;
     private static ConfigurationDomainService staticConfigurationDomainService;
     
@@ -41,11 +49,32 @@ public class MoneyHelper {
     }
 
     
+    /** The rounding rule of the tenant on this thread; read once from its configuration. */
     public static RoundingMode getRoundingMode() {
+        final FineractPlatformTenant tenant = ThreadLocalContextUtil.getTenant();
+        if (tenant == null) { return roundingModeWithoutATenant(); }
+        RoundingMode own = roundingModes.get(tenant.getTenantIdentifier());
+        if (own == null) {
+            own = configuredRoundingMode();
+            roundingModes.put(tenant.getTenantIdentifier(), own);
+            if (roundingMode == null) {
+                roundingMode = own;
+            }
+        }
+        return own;
+    }
+
+    private static RoundingMode roundingModeWithoutATenant() {
+        if (TenantEnv.process().isShared()) { throw new IllegalStateException(
+                "This thread has no tenant, so there is no telling whose rounding rule to use"); }
         if (roundingMode == null) {
-            roundingMode = RoundingMode.valueOf(staticConfigurationDomainService.getRoundingMode());
+            roundingMode = configuredRoundingMode();
         }
         return roundingMode;
+    }
+
+    private static RoundingMode configuredRoundingMode() {
+        return RoundingMode.valueOf(staticConfigurationDomainService.getRoundingMode());
     }
 
 }

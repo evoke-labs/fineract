@@ -18,6 +18,7 @@
  */
 package org.apache.fineract.infrastructure.core.boot.db;
 
+import org.apache.fineract.infrastructure.core.service.TenantEnv;
 import org.apache.tomcat.jdbc.pool.PoolProperties;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.util.StringUtils;
@@ -111,6 +112,14 @@ public class DataSourceProperties extends PoolProperties {
 	throw new UnsupportedOperationException("Use setHost/Port/DB() instead of setURL()");
     }
 
+	/**
+	 * The list of tenants is not a tenant's: in a process that serves several, it is reached with its own settings
+	 * (fineract.datasource.*), and a tenant's login does not have to read it.
+	 */
+	private static String override(final String part) {
+		return TenantEnv.process().get("EVOKE_SQL_TENANT_" + part + "_OVERRIDE", (String) null);
+	}
+
 	@Override
 	public String getUrl() {
 		String url = super.getUrl();
@@ -119,15 +128,15 @@ public class DataSourceProperties extends PoolProperties {
 		}
 
         String host = getHost();
-        String envHost = System.getenv("EVOKE_SQL_TENANT_HOST_OVERRIDE");
+        String envHost = override("HOST");
         if (envHost != null && !envHost.isEmpty()) host = envHost;
 
         String port = String.valueOf(getPort());
-        String envPort = System.getenv("EVOKE_SQL_TENANT_PORT_OVERRIDE");
+        String envPort = override("PORT");
         if (envPort != null && !envPort.isEmpty()) port = envPort;
 
         String dbName = getDBName();
-        String envDbName = System.getenv("EVOKE_SQL_TENANT_DB_NAME_OVERRIDE");
+        String envDbName = override("DB_NAME");
         if (envDbName != null && !envDbName.isEmpty()) dbName = envDbName;
         // @sl-change
 //		return jdbcProtocol + ":" + jdbcSubprotocol + "://fused-fli:" + getPort() + "/" + getDBName();
@@ -160,7 +169,7 @@ public class DataSourceProperties extends PoolProperties {
 
 	@Override
 	public String getUsername() {
-        String envUsername = System.getenv("EVOKE_SQL_TENANT_USERNAME_OVERRIDE");
+        String envUsername = override("USERNAME");
         if (envUsername != null && !envUsername.isEmpty()) return envUsername;
 		return this.username;
 	}
@@ -172,7 +181,7 @@ public class DataSourceProperties extends PoolProperties {
 
 	@Override
 	public String getPassword() {
-        String envPassword = System.getenv("EVOKE_SQL_TENANT_PASSWORD_OVERRIDE");
+        String envPassword = override("PASSWORD");
         if (envPassword != null && !envPassword.isEmpty()) return envPassword;
 		return this.password;
 	}

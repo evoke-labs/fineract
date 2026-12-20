@@ -23,11 +23,25 @@ public class S3CredentialsData {
     private final String bucketName;
     private final String accessKey;
     private final String secretKey;
+    private final String endpoint;
+    private final String region;
 
-    public S3CredentialsData(final String bucketName, final String accessKey, final String secretKey) {
+    /** endpoint and region: null when the tenant has no row for them. */
+    public S3CredentialsData(final String bucketName, final String accessKey, final String secretKey, final String endpoint,
+            final String region) {
         this.bucketName = bucketName;
         this.accessKey = accessKey;
         this.secretKey = secretKey;
+        this.endpoint = endpoint;
+        this.region = region;
+    }
+
+    public String getEndpoint() {
+        return this.endpoint;
+    }
+
+    public String getRegion() {
+        return this.region;
     }
 
     public String getBucketName() {

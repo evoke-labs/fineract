@@ -136,8 +136,7 @@ public class FileSystemContentRepository implements ContentRepository {
      * @return
      */
     private String generateFileParentDirectory(final String entityType, final Long entityId) {
-        return FileSystemContentRepository.FINERACT_BASE_DIR + File.separator
-                + ThreadLocalContextUtil.getTenant().getName().replaceAll(" ", "").trim() + File.separator + "documents" + File.separator
+        return TenantFolders.files(ThreadLocalContextUtil.getTenant()) + File.separator + "documents" + File.separator
                 + entityType + File.separator + entityId + File.separator + ContentRepositoryUtils.generateRandomString();
     }
 
@@ -145,8 +144,7 @@ public class FileSystemContentRepository implements ContentRepository {
      * Generate directory path for storing new Image
      */
     private String generateClientImageParentDirectory(final Long resourceId) {
-        return FileSystemContentRepository.FINERACT_BASE_DIR + File.separator
-                + ThreadLocalContextUtil.getTenant().getName().replaceAll(" ", "").trim() + File.separator + "images" + File.separator
+        return TenantFolders.files(ThreadLocalContextUtil.getTenant()) + File.separator + "images" + File.separator
                 + "clients" + File.separator + resourceId;
     }
 

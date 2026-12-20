@@ -56,17 +56,16 @@ public class S3ContentRepository implements ContentRepository {
     private final String s3BucketName;
     private final AmazonS3 s3Client;
 
-    public S3ContentRepository(final String bucketName, final String secretKey, final String accessKey) {
+    public S3ContentRepository(final String bucketName, final String secretKey, final String accessKey, final S3Address address) {
         this.s3BucketName = bucketName;
         //On some AWS regions by default V4 signature is enabled. Setting this property. 
         System.setProperty(SDKGlobalConfiguration.ENABLE_S3_SIGV4_SYSTEM_PROPERTY, "true");
         final AmazonS3ClientBuilder clientBuilder = AmazonS3ClientBuilder.standard()
                 .withCredentials(new AWSStaticCredentialsProvider(new BasicAWSCredentials(accessKey, secretKey)));
-        final String endpoint = System.getenv("FUSED_S3_ENDPOINT");
-        if (endpoint != null && !endpoint.trim().isEmpty()) {
-            final String configuredRegion = System.getenv("FUSED_S3_REGION");
-            final String region = configuredRegion == null || configuredRegion.trim().isEmpty() ? "us-east-1" : configuredRegion;
-            clientBuilder.withEndpointConfiguration(new EndpointConfiguration(endpoint, region));
+        if (address.endpoint() != null) {
+            clientBuilder.withEndpointConfiguration(new EndpointConfiguration(address.endpoint(), address.region()));
+        } else if (address.region() != null) {
+            clientBuilder.withRegion(address.region());
         }
         this.s3Client = clientBuilder.build();
     }

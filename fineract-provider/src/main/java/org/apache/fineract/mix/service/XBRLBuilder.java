@@ -58,7 +58,9 @@ public class XBRLBuilder {
         return this.build(xbrlData.getResultMap(), xbrlData.getStartDate(), xbrlData.getEndDate(), xbrlData.getCurrency());
     }
 
-    public String build(final Map<MixTaxonomyData, BigDecimal> map, final Date startDate, final Date endDate, final String currency) {
+    // one report at a time: the fields above are those of the report being built
+    public synchronized String build(final Map<MixTaxonomyData, BigDecimal> map, final Date startDate, final Date endDate,
+            final String currency) {
         this.instantScenarioCounter = 1;
         this.durationScenarioCounter = 1;
         this.contextMap = new HashMap<>();

@@ -4,9 +4,10 @@ import org.apache.commons.lang.StringUtils;
 import org.apache.fineract.infrastructure.core.api.ApiParameterHelper;
 import org.apache.fineract.infrastructure.core.boot.JDBCDriverConfig;
 import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenant;
-import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenantConnection;
 import org.apache.fineract.infrastructure.core.exception.PlatformDataIntegrityException;
+import org.apache.fineract.infrastructure.core.service.TenantDatabase;
 import org.apache.fineract.infrastructure.core.service.ThreadLocalContextUtil;
+import org.apache.fineract.infrastructure.documentmanagement.contentrepository.TenantFolders;
 import org.apache.fineract.infrastructure.report.annotation.ReportService;
 import org.apache.fineract.infrastructure.report.service.ReportingProcessService;
 import org.apache.fineract.infrastructure.security.service.PlatformSecurityContext;
@@ -33,7 +34,6 @@ import org.springframework.stereotype.Service;
 import javax.ws.rs.core.MultivaluedMap;
 import javax.ws.rs.core.Response;
 import java.io.ByteArrayOutputStream;
-import java.io.File;
 import java.io.IOException;
 import java.sql.Date;
 import java.util.*;
@@ -42,7 +42,6 @@ import java.util.*;
 @ReportService(type = "Pentaho")
 public class PentahoReportingProcessServiceImpl implements ReportingProcessService {
    private static final Logger logger = LoggerFactory.getLogger(PentahoReportingProcessServiceImpl.class);
-   public static final String MIFOS_BASE_DIR;
    private final PlatformSecurityContext context;
    private boolean noPentaho = false;
    @Autowired
@@ -69,7 +68,7 @@ public class PentahoReportingProcessServiceImpl implements ReportingProcessServi
       } else if (this.noPentaho) {
          throw new PlatformDataIntegrityException("error.msg.no.pentaho", "Pentaho is not enabled", "Pentaho is not enabled", new Object[0]);
       } else {
-         String reportPath = MIFOS_BASE_DIR + File.separator + "pentahoReports" + File.separator + reportName + ".prpt";
+         String reportPath = TenantFolders.reportFile(ThreadLocalContextUtil.getTenant(), reportName);
          logger.info("Report path: " + reportPath);
          ResourceManager manager = new ResourceManager();
          manager.registerDefaults();
@@ -158,8 +157,8 @@ public class PentahoReportingProcessServiceImpl implements ReportingProcessServi
          }
 
          FineractPlatformTenant tenant = ThreadLocalContextUtil.getTenant();
-         FineractPlatformTenantConnection tenantConnection = tenant.getConnection();
-         String tenantUrl = this.driverConfig.constructProtocol(tenantConnection.getSchemaServer(), tenantConnection.getSchemaServerPort(), tenantConnection.getSchemaName());
+         TenantDatabase database = TenantDatabase.of(tenant);
+         String tenantUrl = this.driverConfig.constructProtocol(database.host(), database.port(), database.name());
          String userhierarchy = currentUser.getOffice().getHierarchy();
          logger.info("db URL:" + tenantUrl + "      userhierarchy:" + userhierarchy);
          rptParamValues.put("userhierarchy", userhierarchy);
@@ -167,8 +166,8 @@ public class PentahoReportingProcessServiceImpl implements ReportingProcessServi
          logger.info("db URL:" + tenantUrl + "      userid:" + userid);
          rptParamValues.put("userid", userid);
          rptParamValues.put("tenantUrl", tenantUrl);
-         rptParamValues.put("username", tenantConnection.getSchemaUsername());
-         rptParamValues.put("password", tenantConnection.getSchemaPassword());
+         rptParamValues.put("username", database.username());
+         rptParamValues.put("password", database.password());
       } catch (Exception var13) {
          logger.error("error.msg.reporting.error:" + var13.getMessage());
          throw new PlatformDataIntegrityException("error.msg.reporting.error", var13.getMessage(), new Object[0]);
@@ -190,9 +189,5 @@ public class PentahoReportingProcessServiceImpl implements ReportingProcessServi
       }
 
       return reportParams;
-   }
-
-   static {
-      MIFOS_BASE_DIR = System.getProperty("user.home") + File.separator + ".mifosx";
    }
 }
