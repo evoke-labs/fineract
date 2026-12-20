@@ -69,6 +69,12 @@ public final class TenantEnv {
         return value == null || value.isEmpty() ? null : value;
     }
 
+    /** What the app has for all its tenants, like the login of their storage; null in a process for one company. */
+    public String shared(final String name) {
+        final String value = isShared() ? this.env.get(name) : null;
+        return value == null || value.isEmpty() ? null : value;
+    }
+
     public String get(final String name, final FineractPlatformTenant tenant) {
         return get(name, tenant == null ? null : tenant.getTenantIdentifier());
     }

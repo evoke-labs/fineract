@@ -31,6 +31,8 @@ import org.apache.fineract.infrastructure.configuration.serialization.ExternalSe
 import org.apache.fineract.infrastructure.core.api.JsonCommand;
 import org.apache.fineract.infrastructure.core.data.CommandProcessingResult;
 import org.apache.fineract.infrastructure.core.data.CommandProcessingResultBuilder;
+import org.apache.fineract.infrastructure.core.exception.GeneralPlatformDomainRuleException;
+import org.apache.fineract.infrastructure.core.service.TenantEnv;
 import org.apache.fineract.infrastructure.security.service.PlatformSecurityContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -66,7 +68,10 @@ public class ExternalServiceWritePlatformServiceJpaRepositoryImpl implements Ext
     @Transactional
     @Override
     public CommandProcessingResult updateExternalServicesProperties(String externalServiceName, JsonCommand command) {
-        // TODO Auto-generated method stub
+        // companies of one process may share the login of the storage: each one's bucket is set for it, not by it
+        if (ExternalServicesConstants.S3_SERVICE_NAME.equalsIgnoreCase(externalServiceName) && TenantEnv.process().isShared()) { throw new GeneralPlatformDomainRuleException(
+                "error.msg.externalservice.storage.is.set.by.the.platform",
+                "The storage of files is set for your company by the administrator of the platform."); }
         this.context.authenticatedUser();
         this.fromApiJsonDeserializer.validateForUpdate(command.json(), externalServiceName);
         Set<String> keyName = this.fromApiJsonDeserializer.getNameKeys(command.json());
