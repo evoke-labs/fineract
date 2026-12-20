@@ -28,6 +28,7 @@ import org.apache.fineract.infrastructure.configuration.data.S3CredentialsData;
 import org.apache.fineract.infrastructure.configuration.data.SMTPCredentialsData;
 import org.apache.fineract.infrastructure.configuration.exception.ExternalServiceConfigurationNotFoundException;
 import org.apache.fineract.infrastructure.core.service.RoutingDataSource;
+import org.apache.fineract.infrastructure.core.service.TenantEnv;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -98,18 +99,24 @@ public class ExternalServicesPropertiesReadPlatformServiceImpl implements Extern
         }
     }
 
+    /** What a setting's page shows of a value. */
+    static String shown(final String name, final String value) {
+        // Masking the password as we should not send the password back
+        if ("password".equalsIgnoreCase(name)) { return "XXXX"; }
+        // where several companies share a process the storage is not set on this page, see the write service
+        final boolean isStorageLogin = ExternalServicesConstants.S3_ACCESS_KEY.equalsIgnoreCase(name)
+                || ExternalServicesConstants.S3_SECRET_KEY.equalsIgnoreCase(name);
+        if (isStorageLogin && value != null && !value.isEmpty() && TenantEnv.process().isShared()) { return "XXXX"; }
+        return value;
+    }
+
     private static final class ExternalServiceMapper implements RowMapper<ExternalServicesPropertiesData> {
 
         @Override
         public ExternalServicesPropertiesData mapRow(ResultSet rs, @SuppressWarnings("unused") int rowNum) throws SQLException {
             // TODO Auto-generated method stub
             final String name = rs.getString("name");
-            String value = rs.getString("value");
-            // Masking the password as we should not send the password back
-            if (name != null && "password".equalsIgnoreCase(name)) {
-                value = "XXXX";
-            }
-            return new ExternalServicesPropertiesData(name, value);
+            return new ExternalServicesPropertiesData(name, shown(name, rs.getString("value")));
         }
 
     }

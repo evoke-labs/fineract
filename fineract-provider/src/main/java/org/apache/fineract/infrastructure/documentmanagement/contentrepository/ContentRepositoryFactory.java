@@ -54,7 +54,8 @@ public class ContentRepositoryFactory {
 
     private ContentRepository createS3DocumentStore() {
         final S3CredentialsData s3CredentialsData = this.externalServicesReadPlatformService.getS3Credentials();
-        return new S3ContentRepository(s3CredentialsData.getBucketName(), s3CredentialsData.getSecretKey(),
-                s3CredentialsData.getAccessKey(), S3Address.of(s3CredentialsData, ThreadLocalContextUtil.getTenant()));
+        final S3Login login = S3Login.of(s3CredentialsData);
+        return new S3ContentRepository(s3CredentialsData.getBucketName(), login.secretKey(), login.accessKey(), S3Address.of(
+                s3CredentialsData, ThreadLocalContextUtil.getTenant()));
     }
 }

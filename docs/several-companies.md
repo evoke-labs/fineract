@@ -19,12 +19,14 @@ Company settings are `EVOKE_SQL_TENANT_{HOST,PORT,DB_NAME,USERNAME,PASSWORD}_OVE
 |---|---|
 | database and login | `tenant_server_connections` |
 | storage, and its address `s3_endpoint`, `s3_region` | `c_external_service_properties` in its database |
+| the login of the storage | the same rows; a company without one there uses the login that the app has for all, `EVOKE_SHARED_S3_ACCESS_KEY` and `EVOKE_SHARED_S3_SECRET_KEY` |
 | report files (`.prpt`) | `~/.mifosx/tenants/<identifier>/pentahoReports`; the environment's tenant keeps `~/.mifosx/pentahoReports` |
 | files kept on disk | `~/.fineract/tenants/<identifier>` |
 | rounding, time zone, configuration | its own rows; rounding and configuration are kept after the first reading |
 
 With the setting:
 
+- The external service S3 is set for a company, not by it: its settings page does not change it and does not show the login.
 - The list itself is reached with `fineract.datasource.*` (the `SQL_*` variables of the image) and not with the
   overrides. It holds every company's database password, so give it a database and a login of its own.
 - The header must be exactly the identifier. `ACME` or an unknown name gets 400.
