@@ -139,20 +139,23 @@ public class TomcatJdbcDataSourcePerTenantService implements RoutingDataSourceSe
     }
 
     private Pool open(final String key, final FineractPlatformTenant tenant, final TenantDatabase database) {
-        final Pool pool = new Pool(database, createNewDataSourceFor(tenant.getConnection(), database), tenant);
+        final boolean replicaMode = Boolean.parseBoolean(this.env.get("EVOKE_VITESS_REPLICA_MODE", tenant));
+        final Pool pool = new Pool(database, createNewDataSourceFor(tenant.getConnection(), database, replicaMode), tenant);
         this.pools.put(key, pool);
         return pool;
     }
 
     // creates the data source oltp and report databases
-    private org.apache.tomcat.jdbc.pool.DataSource createNewDataSourceFor(final FineractPlatformTenantConnection tenantConnectionObj, final TenantDatabase database) {
+    private org.apache.tomcat.jdbc.pool.DataSource createNewDataSourceFor(final FineractPlatformTenantConnection tenantConnectionObj, final TenantDatabase database,
+            final boolean replicaMode) {
         // see
         // http://www.tomcatexpert.com/blog/2010/04/01/configuring-jdbc-pool-high-concurrency
 
         // see also org.apache.fineract.DataSourceProperties.setDefaults()
     	 String jdbcUrl = this.driverConfig.constructProtocol(database.host(), database.port(), database.nameInUrl()) ;
         //final String jdbcUrl = tenantConnectionObj.databaseURL();
-        final PoolConfiguration poolConfiguration = new PoolProperties();
+        // reads to the replicas, everything else to the primary, decided each time a connection is handed out
+        final PoolConfiguration poolConfiguration = replicaMode ? VitessTabletRouting.poolPropertiesFor(database.keyspace()) : new PoolProperties();
         poolConfiguration.setDriverClassName(this.driverConfig.getDriverClassName());
         poolConfiguration.setName(tenantConnectionObj.getSchemaName() + "_pool");
         poolConfiguration.setUrl(jdbcUrl);

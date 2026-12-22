@@ -39,6 +39,9 @@ public class ThreadLocalContextUtil {
 
     private static final ThreadLocal<Boolean> bypassMakerCheckerContext = new ThreadLocal<>();
 
+    // what the work of this thread is: read from the replicas or not; the pool sends each connection it hands out
+    private static final ThreadLocal<Boolean> replicaContext = new ThreadLocal<>();
+
     public static void setTenant(final FineractPlatformTenant tenant) {
         Assert.notNull(tenant, "tenant cannot be null");
         tenantcontext.set(tenant);
@@ -67,14 +70,29 @@ public class ThreadLocalContextUtil {
         return false;
     }
 
-    public static void executeReplicaQuery(final RoutingDataSource dataSource, final boolean readOnly) {
+    /**
+     * Says what the request does: a read goes to the replicas, anything else to the primary. It touches no connection:
+     * {@link VitessTabletRouting} sends each one the pool hands out on this thread. The data source is not used.
+     */
+    public static void executeReplicaQuery(@SuppressWarnings("unused") final RoutingDataSource dataSource, final boolean readOnly) {
         if (!ThreadLocalContextUtil.getVTReplicaMode()) return;
-        JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
-        if (readOnly) {
-            jdbcTemplate.execute("USE @replica");
-        } else {
-            jdbcTemplate.execute("USE @primary");
-        }
+        replicaContext.set(readOnly);
+    }
+
+    /** Whether the connections of this thread go to the replicas; without a word, to the primary. */
+    public static boolean wantsReplica() {
+        return Boolean.TRUE.equals(replicaContext.get());
+    }
+
+    /**
+     * The rest of this work reads and writes on the primary: the connections it is handed from now on, and the one it
+     * may hold already, through which the statement goes when the template takes part in its transaction.
+     */
+    public static void usePrimary(final JdbcTemplate jdbcTemplate) {
+        replicaContext.set(false);
+        final FineractPlatformTenant tenant = getTenant();
+        if (tenant == null || tenant.getConnection() == null || !getVTReplicaMode()) return;
+        jdbcTemplate.execute(VitessTabletRouting.useStatement(TenantDatabase.of(tenant).keyspace(), false));
     }
 
     public static void clearTenant() {
@@ -87,6 +105,7 @@ public class ThreadLocalContextUtil {
         clearTenant();
         authTokenContext.remove();
         clearBypassMakerChecker();
+        replicaContext.remove();
     }
 
     public static String getDataSourceContext() {

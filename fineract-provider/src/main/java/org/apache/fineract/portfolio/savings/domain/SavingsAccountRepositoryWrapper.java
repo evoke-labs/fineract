@@ -92,7 +92,7 @@ public class SavingsAccountRepositoryWrapper {
         // takes the company's database off the connection: only where the company is on replica mode.
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             this.jdbcTemplate.execute("SET workload = OLAP");
-            this.jdbcTemplate.execute("USE @primary");
+            ThreadLocalContextUtil.usePrimary(this.jdbcTemplate);
         }
         return this.repository.findIdsByStatus(status, pageable);
     }

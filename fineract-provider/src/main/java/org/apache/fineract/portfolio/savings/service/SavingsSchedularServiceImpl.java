@@ -77,7 +77,7 @@ public class SavingsSchedularServiceImpl implements SavingsSchedularService {
 
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             this.jdbcTemplate.execute("SET workload = OLAP");
-            jdbcTemplate.execute("USE @primary");
+            ThreadLocalContextUtil.usePrimary(jdbcTemplate);
         }
 //        final List<SavingsAccount> savingsAccounts = this.savingAccountRepositoryWrapper.findSavingAccountByStatus(SavingsAccountStatusType.ACTIVE
 //                .getValue());
@@ -124,7 +124,7 @@ public class SavingsSchedularServiceImpl implements SavingsSchedularService {
 
                             if (ThreadLocalContextUtil.getVTReplicaMode()) {
                                 this.jdbcTemplate.execute("SET workload = OLAP");
-            jdbcTemplate.execute("USE @primary");
+            ThreadLocalContextUtil.usePrimary(jdbcTemplate);
                             }
                             System.out.println("RUNNING - " + id);
                             SavingsAccount savingsAccount = savingAccountRepositoryWrapper.findOneWithNotFoundDetection(id);

@@ -77,6 +77,21 @@ public class TenantDatabaseTest {
     }
 
     @Test
+    public void theKeyspaceIsTheNameWithoutATabletType() {
+        assertEquals("row_db", TenantDatabase.of(tenant("default", "row_pass"), env()).keyspace());
+        assertEquals("acme_ks",
+                TenantDatabase.of(tenant("default", "row_pass"), env("EVOKE_SQL_TENANT_DB_NAME_OVERRIDE", "acme_ks@primary")).keyspace());
+    }
+
+    @Test
+    public void aKeyspaceSetForTheTenantWinsOverItsDatabaseName() {
+        // the database in the address need not be a keyspace: the vtgate takes it at login and finds tables by name
+        assertEquals("acme_ks", TenantDatabase.of(tenant("default", "row_pass"), env("EVOKE_VITESS_KEYSPACE", "acme_ks")).keyspace());
+        assertEquals("row_db", TenantDatabase.of(tenant("acme", "row_pass"),
+                env(TenantEnv.OWNER, "default", "EVOKE_VITESS_KEYSPACE", "acme_ks")).keyspace());
+    }
+
+    @Test
     public void twoAreEqualOnlyWhenEveryPartIs() {
         final TenantDatabase one = TenantDatabase.of(tenant("acme", "row_pass"), env());
         assertEquals(one, TenantDatabase.of(tenant("acme", "row_pass"), env()));
