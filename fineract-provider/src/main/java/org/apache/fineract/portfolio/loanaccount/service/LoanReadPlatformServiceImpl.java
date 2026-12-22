@@ -1677,7 +1677,7 @@ public class LoanReadPlatformServiceImpl implements LoanReadPlatformService {
 
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             this.jdbcTemplate.execute("SET workload = OLAP");
-            jdbcTemplate.execute("USE @primary");
+            ThreadLocalContextUtil.usePrimary(jdbcTemplate);
         }
         final StringBuilder sqlBuilder = new StringBuilder(400);
         sqlBuilder

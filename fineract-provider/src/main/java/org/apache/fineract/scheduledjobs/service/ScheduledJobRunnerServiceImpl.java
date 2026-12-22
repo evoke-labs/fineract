@@ -106,7 +106,7 @@ public class ScheduledJobRunnerServiceImpl implements ScheduledJobRunnerService 
 
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             jdbcTemplate.execute("SET workload = OLAP");
-            jdbcTemplate.execute("USE @primary");
+            ThreadLocalContextUtil.usePrimary(jdbcTemplate);
         }
 
         final StringBuilder updateSqlBuilder = new StringBuilder(900);
@@ -201,7 +201,7 @@ public class ScheduledJobRunnerServiceImpl implements ScheduledJobRunnerService 
 
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             this.jdbcTemplate.execute("SET workload = OLAP");
-            jdbcTemplate.execute("USE @primary");
+            ThreadLocalContextUtil.usePrimary(jdbcTemplate);
         }
 
         final JdbcTemplate jdbcTemplate = new JdbcTemplate(this.dataSourceServiceFactory.determineDataSourceService().retrieveDataSource());
@@ -240,7 +240,7 @@ public class ScheduledJobRunnerServiceImpl implements ScheduledJobRunnerService 
 
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             this.jdbcTemplate.execute("SET workload = OLAP");
-            jdbcTemplate.execute("USE @primary");
+            ThreadLocalContextUtil.usePrimary(jdbcTemplate);
         }
 
         final Collection<SavingsAccountAnnualFeeData> annualFeeData = this.savingsAccountChargeReadPlatformService
@@ -270,7 +270,7 @@ public class ScheduledJobRunnerServiceImpl implements ScheduledJobRunnerService 
 
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             this.jdbcTemplate.execute("SET workload = OLAP");
-            jdbcTemplate.execute("USE @primary");
+            ThreadLocalContextUtil.usePrimary(jdbcTemplate);
         }
 
         final Collection<SavingsAccountAnnualFeeData> chargesDueData = this.savingsAccountChargeReadPlatformService
@@ -307,7 +307,7 @@ public class ScheduledJobRunnerServiceImpl implements ScheduledJobRunnerService 
 
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             this.jdbcTemplate.execute("SET workload = OLAP");
-            jdbcTemplate.execute("USE @primary");
+            ThreadLocalContextUtil.usePrimary(jdbcTemplate);
         }
 
         final JdbcTemplate jdbcTemplate = new JdbcTemplate(this.dataSourceServiceFactory.determineDataSourceService().retrieveDataSource());
@@ -344,7 +344,7 @@ public class ScheduledJobRunnerServiceImpl implements ScheduledJobRunnerService 
 
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             this.jdbcTemplate.execute("SET workload = OLAP");
-            jdbcTemplate.execute("USE @primary");
+            ThreadLocalContextUtil.usePrimary(jdbcTemplate);
         }
 
         final Collection<DepositAccountData> depositAccounts = this.depositAccountReadPlatformService.retrieveForMaturityUpdate();
@@ -373,7 +373,7 @@ public class ScheduledJobRunnerServiceImpl implements ScheduledJobRunnerService 
 
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             this.jdbcTemplate.execute("SET workload = OLAP");
-            jdbcTemplate.execute("USE @primary");
+            ThreadLocalContextUtil.usePrimary(jdbcTemplate);
         }
 
         final JdbcTemplate jdbcTemplate = new JdbcTemplate(this.dataSourceServiceFactory.determineDataSourceService().retrieveDataSource());
@@ -435,7 +435,7 @@ public class ScheduledJobRunnerServiceImpl implements ScheduledJobRunnerService 
 
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             this.jdbcTemplate.execute("SET workload = OLAP");
-            jdbcTemplate.execute("USE @primary");
+            ThreadLocalContextUtil.usePrimary(jdbcTemplate);
         }
 
         List<Map<String, Object>> dividendDetails = this.shareAccountDividendReadPlatformService.retriveDividendDetailsForPostDividents();

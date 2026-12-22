@@ -18,8 +18,10 @@
  */
 package org.apache.fineract.portfolio.savings.domain;
 
+import static org.junit.Assert.assertFalse;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyZeroInteractions;
 import static org.mockito.Mockito.when;
@@ -28,6 +30,7 @@ import java.sql.Connection;
 import java.sql.Statement;
 
 import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenant;
+import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenantConnection;
 import org.apache.fineract.infrastructure.core.service.RoutingDataSource;
 import org.apache.fineract.infrastructure.core.service.SharedProcess;
 import org.apache.fineract.infrastructure.core.service.ThreadLocalContextUtil;
@@ -38,9 +41,9 @@ import org.mockito.InOrder;
 import org.springframework.data.domain.PageRequest;
 
 /**
- * "USE @primary" and "SET workload" are statements for vtgate. Plain MySQL refuses them, and behind a vtgate with several
- * keyspaces "USE @primary" takes the company's database off the connection. So they are sent only for a company that is
- * on replica mode.
+ * "USE `keyspace@primary`" and "SET workload" are statements for vtgate. Plain MySQL refuses them, so they are sent only for
+ * a company that is on replica mode. "USE @primary" without the keyspace would take the company's database off the
+ * connection behind a vtgate with several keyspaces: it is never sent.
  */
 public class SavingsAccountRepositoryWrapperTest {
 
@@ -61,7 +64,7 @@ public class SavingsAccountRepositoryWrapperTest {
 
     @After
     public void noTenantIsLeftOnTheThread() {
-        ThreadLocalContextUtil.clearTenant();
+        ThreadLocalContextUtil.clearRequest();
     }
 
     private void askForIds() {
@@ -70,7 +73,9 @@ public class SavingsAccountRepositoryWrapperTest {
     }
 
     private static void runFor(final String tenant) {
-        ThreadLocalContextUtil.setTenant(new FineractPlatformTenant(1L, tenant, tenant, "Asia/Colombo", null));
+        final FineractPlatformTenantConnection connection = new FineractPlatformTenantConnection(1L, "acme_ks", "row.host", "3307",
+                "row_user", "row_pass", true, 0, 0L, false, 0, false, 0, 0, 0, 0, 0, 0, 0, 0, 1, false);
+        ThreadLocalContextUtil.setTenant(new FineractPlatformTenant(1L, tenant, tenant, "Asia/Colombo", connection));
     }
 
     @Test
@@ -84,10 +89,13 @@ public class SavingsAccountRepositoryWrapperTest {
     @Test
     public void aCompanyOnReplicaModeIsSentBothAsBefore() throws Exception {
         SharedProcess.withEnvironment(() -> {
+            runFor("default");
             askForIds();
             final InOrder sent = inOrder(this.statement);
             sent.verify(this.statement).execute("SET workload = OLAP");
-            sent.verify(this.statement).execute("USE @primary");
+            sent.verify(this.statement).execute("USE `acme_ks@primary`");
+            verify(this.statement, never()).execute("USE @primary");
+            assertFalse("the rest of the job is on the primary too", ThreadLocalContextUtil.wantsReplica());
         }, REPLICA_MODE);
     }
 
@@ -105,7 +113,7 @@ public class SavingsAccountRepositoryWrapperTest {
         SharedProcess.during(() -> {
             runFor("default");
             askForIds();
-            verify(this.statement).execute("USE @primary");
+            verify(this.statement).execute("USE `acme_ks@primary`");
         }, REPLICA_MODE);
     }
 }

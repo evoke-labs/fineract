@@ -99,7 +99,7 @@ public class LoanArrearsAgingServiceImpl implements LoanArrearsAgingService, Bus
         }
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             this.jdbcTemplate.execute("SET workload = OLAP");
-            jdbcTemplate.execute("USE @primary");
+            ThreadLocalContextUtil.usePrimary(jdbcTemplate);
         }
         for (final Long loanId : loanIds) {
             final Loan loan = this.loanRepositoryWrapper.findOneWithNotFoundDetection(loanId, true);
@@ -119,7 +119,7 @@ public class LoanArrearsAgingServiceImpl implements LoanArrearsAgingService, Bus
 
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             this.jdbcTemplate.execute("SET workload = OLAP");
-            jdbcTemplate.execute("USE @primary");
+            ThreadLocalContextUtil.usePrimary(jdbcTemplate);
         }
 
         this.jdbcTemplate.execute("truncate table m_loan_arrears_aging");

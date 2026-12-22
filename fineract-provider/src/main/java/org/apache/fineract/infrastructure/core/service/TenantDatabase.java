@@ -35,15 +35,17 @@ public final class TenantDatabase {
     private final String username;
     private final String password;
     private final boolean mayBeAway;
+    private final String keyspace;
 
     private TenantDatabase(final String host, final String port, final String name, final String username, final String password,
-            final boolean mayBeAway) {
+            final boolean mayBeAway, final String keyspace) {
         this.host = host;
         this.port = port;
         this.name = name;
         this.username = username;
         this.password = password;
         this.mayBeAway = mayBeAway;
+        this.keyspace = keyspace;
     }
 
     public static TenantDatabase of(final FineractPlatformTenant tenant) {
@@ -57,7 +59,7 @@ public final class TenantDatabase {
                 either(env.get("EVOKE_SQL_TENANT_DB_NAME_OVERRIDE", tenant), row.getSchemaName()),
                 either(env.get("EVOKE_SQL_TENANT_USERNAME_OVERRIDE", tenant), row.getSchemaUsername()),
                 either(env.get("EVOKE_SQL_TENANT_PASSWORD_OVERRIDE", tenant), row.getSchemaPassword()),
-                env.isShared() && !env.speaksFor(tenant));
+                env.isShared() && !env.speaksFor(tenant), env.get("EVOKE_VITESS_KEYSPACE", tenant));
     }
 
     private static String either(final String override, final String own) {
@@ -82,6 +84,16 @@ public final class TenantDatabase {
      */
     public String nameInUrl() {
         return this.mayBeAway ? this.name + "?connectTimeout=10000" : this.name;
+    }
+
+    /**
+     * The Vitess keyspace of this database: EVOKE_VITESS_KEYSPACE, else its name without a tablet type. The name in the
+     * address need not be a keyspace: the vtgate takes it at login and then finds each table by its name.
+     */
+    public String keyspace() {
+        if (this.keyspace != null) { return this.keyspace; }
+        final int at = this.name.indexOf('@');
+        return at < 0 ? this.name : this.name.substring(0, at);
     }
 
     public String username() {

@@ -28,6 +28,7 @@ import static org.junit.Assert.fail;
 import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
 
 import org.apache.fineract.infrastructure.core.boot.JDBCDriverConfig;
@@ -35,6 +36,7 @@ import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenant;
 import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenantConnection;
 import org.apache.tomcat.jdbc.pool.ConnectionPool;
 import org.apache.tomcat.jdbc.pool.DataSource;
+import org.apache.tomcat.jdbc.pool.PoolProperties.InterceptorDefinition;
 import org.junit.After;
 import org.junit.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -77,6 +79,40 @@ public class TomcatJdbcDataSourcePerTenantServiceTest {
 
     private static DataSource poolOf(final TomcatJdbcDataSourcePerTenantService pools, final long connectionId, final String password) {
         return poolOf(pools, row(connectionId, connectionId, password));
+    }
+
+    private static Map<String, String> env(final String... settings) {
+        final Map<String, String> env = new HashMap<>();
+        for (int i = 0; i < settings.length; i += 2) {
+            env.put(settings[i], settings[i + 1]);
+        }
+        return env;
+    }
+
+    private static boolean routed(final DataSource pool) {
+        boolean routed = false;
+        boolean others = false;
+        for (final InterceptorDefinition definition : pool.getPoolProperties().getJdbcInterceptorsAsArray()) {
+            others = others || definition.getClassName().endsWith("SlowQueryReport");
+            routed = routed || (definition.getClassName().equals(VitessTabletRouting.class.getName())
+                    && "row_db".equals(definition.getProperties().get(VitessTabletRouting.KEYSPACE).getValue()));
+        }
+        assertTrue("keeps the others", others);
+        return routed;
+    }
+
+    @Test
+    public void onReplicaModeEachConnectionIsSentToTheTabletTheThreadNeeds() {
+        assertTrue(routed(poolOf(pools(env("EVOKE_VITESS_REPLICA_MODE", "true")), 1, "a")));
+        assertFalse(routed(poolOf(pools(env("EVOKE_VITESS_REPLICA_MODE", "false")), 1, "a")));
+        assertFalse(routed(poolOf(pools(ONE_COMPANY), 1, "a")));
+    }
+
+    @Test
+    public void inASharedProcessReplicaModeIsTheOwnersOnly() {
+        final TomcatJdbcDataSourcePerTenantService pools = pools(env(TenantEnv.OWNER, "t1", "EVOKE_VITESS_REPLICA_MODE", "true"));
+        assertTrue(routed(poolOf(pools, 1, "a")));
+        assertFalse(routed(poolOf(pools, 2, "b")));
     }
 
     @Test

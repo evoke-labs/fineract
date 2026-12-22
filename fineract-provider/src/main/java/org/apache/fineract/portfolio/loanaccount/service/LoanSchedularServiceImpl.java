@@ -73,7 +73,7 @@ public class LoanSchedularServiceImpl implements LoanSchedularService {
 
 		if (ThreadLocalContextUtil.getVTReplicaMode()) {
 			this.jdbcTemplate.execute("SET workload = OLAP");
-            jdbcTemplate.execute("USE @primary");
+            ThreadLocalContextUtil.usePrimary(jdbcTemplate);
 		}
 
         final Long penaltyWaitPeriodValue = this.configurationDomainService.retrievePenaltyWaitPeriod();
@@ -136,7 +136,7 @@ public class LoanSchedularServiceImpl implements LoanSchedularService {
 	public void recalculateInterest(final Collection<Long> targetLoanIds) throws JobExecutionException {
 		if (ThreadLocalContextUtil.getVTReplicaMode()) {
 			jdbcTemplate.execute("SET workload = OLAP");
-			jdbcTemplate.execute("USE @primary");
+			ThreadLocalContextUtil.usePrimary(jdbcTemplate);
 		}
 
 		Integer maxNumberOfRetries = ThreadLocalContextUtil.getTenant()

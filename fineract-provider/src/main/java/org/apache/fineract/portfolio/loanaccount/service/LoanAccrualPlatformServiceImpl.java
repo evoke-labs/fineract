@@ -115,7 +115,7 @@ public class LoanAccrualPlatformServiceImpl implements LoanAccrualPlatformServic
 
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             this.jdbcTemplate.execute("SET workload = OLAP");
-            jdbcTemplate.execute("USE @primary");
+            ThreadLocalContextUtil.usePrimary(jdbcTemplate);
         }
 
         Collection<LoanScheduleAccrualData> loanScheduleAccrualDatas = this.loanReadPlatformService.retrivePeriodicAccrualData(tilldate);
@@ -141,7 +141,7 @@ public class LoanAccrualPlatformServiceImpl implements LoanAccrualPlatformServic
 
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
             this.jdbcTemplate.execute("SET workload = OLAP");
-            jdbcTemplate.execute("USE @primary");
+            ThreadLocalContextUtil.usePrimary(jdbcTemplate);
         }
 
         Collection<LoanScheduleAccrualData> loanScheduleAccrualDatas = this.loanReadPlatformService.retrivePeriodicAccrualData(tilldate, loanIds);
@@ -193,7 +193,7 @@ public class LoanAccrualPlatformServiceImpl implements LoanAccrualPlatformServic
 
                 if (ThreadLocalContextUtil.getVTReplicaMode()) {
                     this.jdbcTemplate.execute("SET workload = OLAP");
-                    jdbcTemplate.execute("USE @primary");
+                    ThreadLocalContextUtil.usePrimary(jdbcTemplate);
                 }
 
                 try {
