@@ -1,10 +1,15 @@
 # Fineract scheduler-only pod (Orel live): the ONLY pod that runs Fineract's Quartz jobs (the web pods start
-# with -DEvokeDisableScheduler). Applied once by a cluster admin; CI (canary-deploy.sh step 6) then moves its
-# image with each release, so the image below is only the first one.
+# with -DEvokeDisableScheduler). Applied ONCE by a cluster admin; CI (canary-deploy.sh step 6) then sets its
+# image, its command and its heap dump folder with each release, so the image below is only the first one.
+# Never apply this file again as it is: it would set the only scheduler back to that first image. If it
+# must be, put the running image (kubectl -n fused get deploy fineract-jobs -o jsonpath=
+# '{.spec.template.spec.containers[0].image}') in its place first.
 # - label app: fineract-jobs (NOT app: fineract): Service fineract / NodePort 30201 never sends it requests
 # - replicas 1 + strategy Recreate: never two schedulers (two = every job runs twice, e.g. double penalties)
 # - same image, Secret fineract-env, JVM options and DB host aliases as the web pods, minus -DEvokeDisableScheduler
 # - at startup Fineract makes fresh cron triggers: nothing runs at once, each job waits for its next time
+# - heap dumps: /heapdumps is the node's /var/lib/fineract-heapdumps-jobs (the web pods' dumps are in
+#   /var/lib/fineract-heapdumps); the command below is canary-deploy.sh's JOBS_CMD
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -39,10 +44,13 @@ spec:
         command: [sh, -c]
         args:
         - >-
+          n=0; for f in $(ls -t /heapdumps/*.hprof 2>/dev/null); do n=$((n+1)); if [ "$n" -gt 2 ]; then rm -f "$f"; fi; done;
           JAVA_OPTS=$(echo "$JAVA_OPTS" | sed 's/-DEvokeDisableScheduler[^ ]*//g');
-          exec java $JAVA_OPTS -Dfineract.datasource.port=$SQL_PORT -Dfineract.datasource.host=$SQL_HOST
+          exec java $JAVA_OPTS -XX:HeapDumpPath=/heapdumps/fineract-${HOSTNAME}-$(date +%Y%m%d-%H%M%S).hprof
+          -Dfineract.datasource.port=$SQL_PORT -Dfineract.datasource.host=$SQL_HOST
           -Dfineract.datasource.username=$SQL_USER -Dfineract.datasource.password=$SQL_PASS -jar fineract-provider.jar
         envFrom: [{secretRef: {name: fineract-env}}]
+        volumeMounts: [{name: heapdumps, mountPath: /heapdumps}]
         ports: [{containerPort: 8200, protocol: TCP}]
         resources:
           requests: {cpu: "2", memory: 3Gi}
@@ -53,3 +61,6 @@ spec:
           periodSeconds: 5
           timeoutSeconds: 3
           failureThreshold: 3
+      volumes:
+      - name: heapdumps
+        hostPath: {path: /var/lib/fineract-heapdumps-jobs, type: DirectoryOrCreate}

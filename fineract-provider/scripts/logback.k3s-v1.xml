@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- /app/logback.xml of the k3s image (Dockerfile.k3s-v1): the v1 base image's own file, with %X{tenant} before
+     each message. A process that serves several companies writes the request's tenant there ("[default] ");
+     a process of one company leaves it empty, so its lines are as before. -->
+<configuration>
+
+    <property name="LOGLB_DEBUG" value="${LOGLB_DEBUG:-false}" />
+
+    <if condition='property("LOGLB_DEBUG").equals("true")'>
+        <then>
+            <statusListener class="ch.qos.logback.core.status.OnConsoleStatusListener"/>
+        </then>
+    </if>
+
+    <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder class="ch.qos.logback.classic.encoder.PatternLayoutEncoder">
+            <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %X{tenant}%msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <logger name="org.fineract.platform" level="debug"/>
+    <logger name="org.apache.fineract.infrastructure.security.filter" level="info"/>
+    <logger name="org.apache.fineract" level="debug"/>
+    <logger name="org.apache.openjpa" level="trace"/>
+
+    <root level="info">
+        <appender-ref ref="STDOUT"/>
+    </root>
+
+</configuration>
