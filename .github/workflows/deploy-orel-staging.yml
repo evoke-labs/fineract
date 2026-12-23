@@ -29,8 +29,9 @@ concurrency:
 
 env:
   IMAGE_REPO: ghcr.io/evoke-labs/fineract
-  # The original v1 image (Corretto 8, /app layout, jre/lib/ext jars, logback.xml). Only the jar is
-  # replaced, so each build stacks one layer on this fixed base, never on the previous build.
+  # The original v1 image (Corretto 8, /app layout, jre/lib/ext jars, logback.xml). Only the jar and
+  # /app/logback.xml (scripts/logback.k3s-v1.xml) are replaced, so each build stacks one layer on this
+  # fixed base, never on the previous build.
   BASE_IMAGE: ${{ vars.FINERACT_BASE_IMAGE || '269280350252.dkr.ecr.us-east-1.amazonaws.com/evoke-labs/fineract-backend@sha256:9536df1f75ff5b9af71bf9e1a2828d69b96d0b11671c310aab9c1a72929aded6' }}
   # A push always deploys; a manual run deploys only with mode=deploy.
   DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'deploy' && '1' || '' }}
@@ -63,10 +64,11 @@ jobs:
       - name: Build fineract-provider.jar
         run: ./build-jar.sh
 
-      - name: Prepare image build context (the jar only)
+      - name: Prepare image build context (the jar and logback.xml)
         run: |
           mkdir -p "$RUNNER_TEMP/ctx"
           cp build/libs/fineract-provider.jar "$RUNNER_TEMP/ctx/fineract-provider.jar"
+          cp fineract-provider/scripts/logback.k3s-v1.xml "$RUNNER_TEMP/ctx/logback.xml"
           echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
           echo "CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
 

@@ -5,7 +5,7 @@ Workflow: `.github/workflows/deploy-orel-live.yml`. Scripts: `ci/k3s/`. Cluster 
 ```
 push to fli-live
   └─ build:  ./build-jar.sh (Corretto 8, Gradle 3.0)  →  fineract-provider/scripts/Dockerfile.k3s-v1
-             FROM the fixed v1 base (private ECR) + the new jar  →  ghcr.io/evoke-labs/fineract:fli-live-<sha7>
+             FROM the fixed v1 base (private ECR) + the new jar and logback.xml  →  ghcr.io/evoke-labs/fineract:fli-live-<sha7>
   └─ deploy: secrets-manager fineract-live → Secret fineract-env
              → fineract-canary (1 pod, label app=fineract: joins Service fineract, ~1/3 of orel-fr traffic)
              → canary healthy (Flyway done) → bake 300 s → promote deploy/fineract (rolling, maxSurge 1)
@@ -27,7 +27,8 @@ push to fli-live
 2. **Secret `fineract-env`** is applied from secrets-manager `fineract-live` (values masked in the log). The pod
    template gets `evoke.io/env-sha`, so an env-only change in secrets-manager also rolls the pods (via a canary).
 3. **Canary.** `fineract-canary` is cloned from deploy/fineract with the new image, `envFrom: fineract-env` and
-   the command `exec java $JAVA_OPTS -Dfineract.datasource.*=$SQL_* -jar fineract-provider.jar`. It is labelled
+   the command `exec java $JAVA_OPTS -XX:HeapDumpPath=<its own file> -Dfineract.datasource.*=$SQL_* -jar
+   fineract-provider.jar`, after a prune of old heap dumps (see "Logs and heap dumps"). It is labelled
    `app=fineract,track=canary`: Service fineract (and so orel-fr.fused.lk) sends it real traffic as soon as it is
    Ready. Its Deployment selects `track=canary`, so deploy/fineract never adopts it.
    Fineract runs tenant Flyway at startup, so the canary is also the **migration step**.
@@ -40,8 +41,10 @@ push to fli-live
    a down node does not block rescheduling). Rolling update (maxSurge 1 / maxUnavailable 0, as set on the Deployment). A failed
    rollout runs `kubectl rollout undo`.
 6. The canary is deleted.
-7. **Scheduler pod.** deploy/fineract-jobs gets the same image and env-sha (it keeps its own command and labels)
-   and restarts (`Recreate`, ~20 s with no scheduler). A failed rollout runs `kubectl rollout undo` and fails the
+7. **Scheduler pod.** deploy/fineract-jobs gets the same image and env-sha, its command (`JOBS_CMD`: the web
+   command without `-DEvokeDisableScheduler`) and its heap dump folder; it keeps its labels. The patch replaces the
+   container's volume mounts and the pod's volumes as a whole, so a mount added there by hand is dropped. It
+   restarts (`Recreate`, ~20 s with no scheduler). A failed rollout runs `kubectl rollout undo` and fails the
    run. Skipped, with a warning, if deploy/fineract-jobs does not exist.
 
 ## Scheduled jobs (deploy/fineract-jobs)
@@ -61,6 +64,22 @@ Until 2026-12-04 no pod ran the scheduler on Orel (last run 2026-11-29 05:00 on 
 The first promote also moves deploy/fineract from its hand-made env (literals + secret `fineract-db`) to
 `envFrom: fineract-env`. Same 12 variables and the same JVM flags (`JAVA_OPTS`), checked on 2026-12-02.
 Secret `fineract-db` is left in place (not CI-owned).
+
+## Logs and heap dumps
+
+- **Which company a line is for:** the image's `/app/logback.xml` is `fineract-provider/scripts/logback.k3s-v1.xml`
+  (the v1 base image's own file, with `%X{tenant}`). A process that serves several companies (`EVOKE_ENV_TENANT` set)
+  writes the request's tenant before the message, e.g. `- [default] {"startTime":...`; a process of one company
+  leaves it empty.
+- **Heap dumps:** `JAVA_OPTS` has `-XX:+HeapDumpOnOutOfMemoryError`. The web pods mount the node's
+  `/var/lib/fineract-heapdumps` at `/heapdumps` (added to deploy/fineract by hand; the canary is cloned from it, and
+  the promote patch leaves it), deploy/fineract-jobs its `/var/lib/fineract-heapdumps-jobs` (CI sets it with each
+  release). The start command gives each JVM its own file, `fineract-<pod>-<start time>.hprof`
+  (an `-XX:HeapDumpPath` after `$JAVA_OPTS` wins over the one in it), so pods sharing a folder never collide and a dump is
+  never refused because the file is there. Each start first keeps the newest two `*.hprof` of the folder, so a folder
+  holds at most three (~4 GB each at `-Xmx2560m`). Every `*.hprof` there counts: move a dump out to keep it.
+- A dump holds what the process held: customers' data and logins. Read it on the node, or copy it only to a place
+  as closed as the node, and delete it when done.
 
 ## If Flyway fails in the canary
 
@@ -88,7 +107,8 @@ until that row is removed. **Do not restart the stable pods.** The pipeline neve
 ssh k3s1 'kubectl apply -f -' < deploy/k3s/orel/rbac.yaml
 # health-check Service for the canary (selector app=fineract,track=canary, https 8443)
 ssh k3s1 'kubectl apply -f -' < deploy/k3s/orel/fineract-canary-service.yaml
-# scheduler-only pod (CI then keeps its image current)
+# scheduler-only pod, ONCE (CI then sets its image, command and heap dump folder; applying the file again
+# would set the image back to the one in it: see its header)
 ssh k3s1 'kubectl apply -f -' < deploy/k3s/orel/fineract-jobs.yaml
 ```
 

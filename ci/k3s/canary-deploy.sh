@@ -43,7 +43,18 @@ OOM_RE='OutOfMemoryError'
 # exec: the JVM becomes PID 1 and gets SIGTERM directly. Same flags as the hand-made command it
 # replaces; the rest (heap, GC, -D flags) comes from JAVA_OPTS in secrets-manager.
 # shellcheck disable=SC2016 # expanded by sh -c inside the pod, not here
-JAVA_CMD='exec java $JAVA_OPTS -Dfineract.datasource.port=$SQL_PORT -Dfineract.datasource.host=$SQL_HOST -Dfineract.datasource.username=$SQL_USER -Dfineract.datasource.password=$SQL_PASS -jar fineract-provider.jar'
+# Heap dumps (deploy/k3s/orel/README.md): each JVM writes its own file, named after its pod and start time, so
+# pods that share a node folder never collide and a dump is never refused because the file is there; each
+# start keeps the newest two in the folder. The -XX:HeapDumpPath given last wins over the one in JAVA_OPTS.
+# shellcheck disable=SC2016 # expanded by sh -c inside the pod, not here
+KEEP_TWO_DUMPS='n=0; for f in $(ls -t /heapdumps/*.hprof 2>/dev/null); do n=$((n+1)); if [ "$n" -gt 2 ]; then rm -f "$f"; fi; done; '
+# shellcheck disable=SC2016 # expanded by sh -c inside the pod, not here
+DUMP_TO='-XX:HeapDumpPath=/heapdumps/fineract-${HOSTNAME}-$(date +%Y%m%d-%H%M%S).hprof'
+# shellcheck disable=SC2016 # expanded by sh -c inside the pod, not here
+DS_FLAGS='-Dfineract.datasource.port=$SQL_PORT -Dfineract.datasource.host=$SQL_HOST -Dfineract.datasource.username=$SQL_USER -Dfineract.datasource.password=$SQL_PASS'
+JAVA_CMD="${KEEP_TWO_DUMPS}exec java \$JAVA_OPTS $DUMP_TO $DS_FLAGS -jar fineract-provider.jar"
+# The scheduler pod: the same, without -DEvokeDisableScheduler (the web pods have it in JAVA_OPTS).
+JOBS_CMD="${KEEP_TWO_DUMPS}JAVA_OPTS=\$(echo \"\$JAVA_OPTS\" | sed 's/-DEvokeDisableScheduler[^ ]*//g'); exec java \$JAVA_OPTS $DUMP_TO $DS_FLAGS -jar fineract-provider.jar"
 
 for var in BAKE_SECONDS CHECK_INTERVAL START_TIMEOUT; do
   [[ ${!var} =~ ^[0-9]+$ ]] || { echo "::error::$var must be a non-negative integer" >&2; exit 2; }
@@ -196,14 +207,19 @@ promote_patch() {
     ]'
 }
 
-# The scheduler pod keeps its own command (it strips -DEvokeDisableScheduler from JAVA_OPTS) and labels;
-# only the image and the env-sha/revision annotations (restart on a Secret change) follow stable.
+# The scheduler pod keeps its labels; the image, the env-sha/revision annotations (restart on a Secret
+# change), its command (JOBS_CMD) and its heap dump folder follow each release, so its manifest
+# (deploy/k3s/orel/fineract-jobs.yaml) is never applied again after the first setup.
 jobs_exists() { [[ -n $(k get deployment "$JOBS" --ignore-not-found -o name) ]]; }
 jobs_patch() {
   jq -nc --arg name "$CONTAINER" --arg image "$IMAGE" --arg sha "$ENV_SHA" --arg rev "$REVISION" \
-    --arg cause "gha-fineract-deploy $REVISION $IMAGE" '[
+    --arg cmd "$JOBS_CMD" --arg cause "gha-fineract-deploy $REVISION $IMAGE" '[
       {op: "test", path: "/spec/template/spec/containers/0/name", value: $name},
       {op: "replace", path: "/spec/template/spec/containers/0/image", value: $image},
+      {op: "add", path: "/spec/template/spec/containers/0/command", value: ["sh", "-c"]},
+      {op: "add", path: "/spec/template/spec/containers/0/args", value: [$cmd]},
+      {op: "add", path: "/spec/template/spec/containers/0/volumeMounts", value: [{name: "heapdumps", mountPath: "/heapdumps"}]},
+      {op: "add", path: "/spec/template/spec/volumes", value: [{name: "heapdumps", hostPath: {path: "/var/lib/fineract-heapdumps-jobs", type: "DirectoryOrCreate"}}]},
       {op: "add", path: "/spec/template/metadata/annotations", value: {"evoke.io/env-sha": $sha, "evoke.io/revision": $rev}},
       {op: "add", path: "/metadata/annotations/kubernetes.io~1change-cause", value: $cause}
     ]'
@@ -223,7 +239,7 @@ if [[ $DRY_RUN == 1 ]]; then
   log "DRY RUN: promote patch on deployment/$APP accepted"
   if jobs_exists; then
     k patch deployment "$JOBS" "${DRY[@]}" --type=json -p "$(jobs_patch)" >/dev/null
-    log "DRY RUN: image patch on deployment/$JOBS accepted"
+    log "DRY RUN: image, command and heap dump patch on deployment/$JOBS accepted"
   else
     log "DRY RUN: deployment/$JOBS not found; the scheduler step would be skipped"
   fi
