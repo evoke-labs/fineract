@@ -179,21 +179,30 @@ public class ClientReadPlatformServiceImpl implements ClientReadPlatformService 
         // underHierarchySearchString = searchParameters.getHierarchy() + "%";
         // }
         List<Object> paramList = new ArrayList<>(Arrays.asList(underHierarchySearchString, underHierarchySearchString));
-        final StringBuilder sqlBuilder = new StringBuilder(200);
-        sqlBuilder.append("select SQL_CALC_FOUND_ROWS ");
-        sqlBuilder.append(this.clientMapper.schema());
-        sqlBuilder.append(" where (o.hierarchy like ? or transferToOffice.hierarchy like ?) ");
+        final StringBuilder whereBuilder = new StringBuilder(200);
+        whereBuilder.append(" where (o.hierarchy like ? or transferToOffice.hierarchy like ?) ");
         
         if(searchParameters.isSelfUser()){
-        	sqlBuilder.append(" and c.id in (select umap.client_id from m_selfservice_user_client_mapping as umap where umap.appuser_id = ? ) ");
+        	whereBuilder.append(" and c.id in (select umap.client_id from m_selfservice_user_client_mapping as umap where umap.appuser_id = ? ) ");
         	paramList.add(appUserID);
         }
 
         final String extraCriteria = buildSqlStringFromClientCriteria(this.clientMapper.schema(), searchParameters, paramList);
         
         if (StringUtils.isNotBlank(extraCriteria)) {
-            sqlBuilder.append(" and (").append(extraCriteria).append(")");
+            whereBuilder.append(" and (").append(extraCriteria).append(")");
         }
+
+        // SQL_CALC_FOUND_ROWS makes MySQL build every joined row (15 joins) for every client just to count
+        // them: ~2-3.5 s on 558k clients for a 20-row page. Without a free-form sqlSearch, the where clause
+        // only uses c / o / transferToOffice, and every other join is on a unique key (at most one row), so
+        // a count over those three tables gives the same total in a fraction of the time.
+        final boolean lightCount = searchParameters.getSqlSearch() == null;
+
+        final StringBuilder sqlBuilder = new StringBuilder(200);
+        sqlBuilder.append(lightCount ? "select " : "select SQL_CALC_FOUND_ROWS ");
+        sqlBuilder.append(this.clientMapper.schema());
+        sqlBuilder.append(whereBuilder);
 
         if (searchParameters.isOrderByRequested()) {
             sqlBuilder.append(" order by ").append(searchParameters.getOrderBy());
@@ -208,6 +217,13 @@ public class ClientReadPlatformServiceImpl implements ClientReadPlatformService 
             if (searchParameters.isOffset()) {
                 sqlBuilder.append(" offset ").append(searchParameters.getOffset());
             }
+        }
+
+        if (lightCount) {
+            final String sqlCountRows = "select count(*) from m_client c join m_office o on o.id = c.office_id "
+                    + "left join m_office transferToOffice on transferToOffice.id = c.transfer_to_office_id" + whereBuilder;
+            return this.paginationHelper.fetchPageVitess(this.jdbcTemplate, sqlCountRows, sqlBuilder.toString(), paramList.toArray(),
+                    this.clientMapper);
         }
 
         final String sqlCountRows = "SELECT FOUND_ROWS()";
