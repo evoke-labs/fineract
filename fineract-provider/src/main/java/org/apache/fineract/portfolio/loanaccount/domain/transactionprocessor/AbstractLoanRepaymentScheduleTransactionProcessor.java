@@ -44,7 +44,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -287,6 +289,12 @@ public abstract class AbstractLoanRepaymentScheduleTransactionProcessor implemen
             return processWaiveFutureInterestOnly(loanTransaction, currency, installments, transactionAmountUnprocessed, transactionMappings);
         }
 
+        final Map<LoanRepaymentScheduleInstallment, Money> penaltyPaidFirst = new LinkedHashMap<>();
+        if (loanTransaction.isRepayment() && loanTransaction.hasPenaltyDeferral()) {
+            transactionAmountUnprocessed = payDeferralPenaltyFirst(loanTransaction, installments, transactionDate,
+                    transactionAmountUnprocessed, penaltyPaidFirst);
+        }
+
         for (final LoanRepaymentScheduleInstallment currentInstallment : installments) {
             if (transactionAmountUnprocessed.isGreaterThanZero()) {
                 if (currentInstallment.isNotFullyPaidOff()) {
@@ -313,8 +321,52 @@ public abstract class AbstractLoanRepaymentScheduleTransactionProcessor implemen
 
             installmentIndex++;
         }
+        addPenaltyPaidFirst(transactionMappings, penaltyPaidFirst);
         loanTransaction.updateLoanTransactionToRepaymentScheduleMappings(transactionMappings);
         return transactionAmountUnprocessed;
+    }
+
+    /**
+     * Penalty differ: the approved penalty (the deferral's cap) is collected before anything else, oldest instalment
+     * first across the schedule. The instalment loop then finds the budget spent and pays no more penalty, so the rest
+     * of the payment goes to fees, interest and principal in the strategy's usual order.
+     */
+    private Money payDeferralPenaltyFirst(final LoanTransaction loanTransaction, final List<LoanRepaymentScheduleInstallment> installments,
+            final LocalDate transactionDate, final Money amountAvailable, final Map<LoanRepaymentScheduleInstallment, Money> paidByInstallment) {
+        Money remaining = amountAvailable;
+        for (final LoanRepaymentScheduleInstallment installment : installments) {
+            if (loanTransaction.capPenaltyPayment(remaining).isZero()) {
+                break;
+            }
+            final Money paid = payPenalty(installment, loanTransaction, transactionDate, remaining);
+            if (paid.isGreaterThanZero()) {
+                remaining = remaining.minus(paid);
+                loanTransaction.updateComponents(paid.zero(), paid.zero(), paid.zero(), paid);
+                paidByInstallment.put(installment, paid);
+            }
+        }
+        return remaining;
+    }
+
+    /** Folds the penalty paid up front into the instalment loop's mappings: one mapping per instalment. */
+    private void addPenaltyPaidFirst(final List<LoanTransactionToRepaymentScheduleMapping> transactionMappings,
+            final Map<LoanRepaymentScheduleInstallment, Money> penaltyPaidFirst) {
+        for (final Map.Entry<LoanRepaymentScheduleInstallment, Money> entry : penaltyPaidFirst.entrySet()) {
+            final Money penalty = entry.getValue();
+            LoanTransactionToRepaymentScheduleMapping existing = null;
+            for (final LoanTransactionToRepaymentScheduleMapping mapping : transactionMappings) {
+                if (mapping.getLoanRepaymentScheduleInstallment() == entry.getKey()) {
+                    existing = mapping;
+                    break;
+                }
+            }
+            if (existing == null) {
+                transactionMappings.add(LoanTransactionToRepaymentScheduleMapping.createFrom(entry.getKey(), penalty.zero(),
+                        penalty.zero(), penalty.zero(), penalty));
+            } else {
+                existing.updateComponents(penalty.zero(), penalty.zero(), penalty.zero(), penalty);
+            }
+        }
     }
 
     private Money processWaiveFutureInterestOnly(final LoanTransaction loanTransaction, final MonetaryCurrency currency,
@@ -604,6 +656,7 @@ public abstract class AbstractLoanRepaymentScheduleTransactionProcessor implemen
             Money amountToProcess = null;
             if (loanTransaction.isRepayment() || loanTransaction.isInterestWaiver() || loanTransaction.isRecoveryRepayment()) {
                 loanTransaction.resetDerivedComponents();
+                loanTransaction.resetPenaltyBudget();
             }
             if (loanTransaction.isInterestWaiver()) {
                 processTransaction(loanTransaction, currency, installments, amountToProcess);
