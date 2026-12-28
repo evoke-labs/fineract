@@ -20,7 +20,11 @@ package org.apache.fineract.portfolio.loanaccount.domain;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface LoanTransactionRepository extends JpaRepository<LoanTransaction, Long>, JpaSpecificationExecutor<LoanTransaction> {
-    // no added behaviour
+
+    @Query("select count(t) from LoanTransaction t where t.loan.id = :loanId and t.typeOf = :type and t.reversed = false")
+    long countNotReversed(@Param("loanId") Long loanId, @Param("type") Integer type);
 }

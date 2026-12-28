@@ -65,7 +65,7 @@ import org.apache.fineract.portfolio.group.exception.GroupNotActiveException;
 import org.apache.fineract.portfolio.loanaccount.data.HolidayDetailDTO;
 import org.apache.fineract.portfolio.loanaccount.data.LoanScheduleAccrualData;
 import org.apache.fineract.portfolio.loanaccount.data.ScheduleGeneratorDTO;
-import org.apache.fineract.portfolio.loanaccount.service.LoanAccrualPlatformService;
+import org.apache.fineract.portfolio.loanaccount.service.LoanAccrualWritePlatformService;
 import org.apache.fineract.portfolio.loanaccount.service.LoanAssembler;
 import org.apache.fineract.portfolio.loanaccount.service.LoanUtilService;
 import org.apache.fineract.portfolio.note.domain.Note;
@@ -74,6 +74,8 @@ import org.apache.fineract.portfolio.paymentdetail.domain.PaymentDetail;
 import org.apache.fineract.useradministration.domain.AppUser;
 import org.joda.time.LocalDate;
 import org.joda.time.LocalDateTime;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
@@ -81,6 +83,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class LoanAccountDomainServiceJpa implements LoanAccountDomainService {
+
+    private final static Logger logger = LoggerFactory.getLogger(LoanAccountDomainServiceJpa.class);
 
     private final LoanAssembler loanAccountAssembler;
     private final LoanRepositoryWrapper loanRepositoryWrapper;
@@ -95,7 +99,7 @@ public class LoanAccountDomainServiceJpa implements LoanAccountDomainService {
     private final AccountTransferRepository accountTransferRepository;
     private final ApplicationCurrencyRepositoryWrapper applicationCurrencyRepository;
     private final LoanRepaymentScheduleInstallmentRepository repaymentScheduleInstallmentRepository;
-    private final LoanAccrualPlatformService loanAccrualPlatformService;
+    private final LoanAccrualWritePlatformService loanAccrualWritePlatformService;
     private final PlatformSecurityContext context;
     private final BusinessEventNotifierService businessEventNotifierService;
     private final LoanUtilService loanUtilService;
@@ -111,7 +115,7 @@ public class LoanAccountDomainServiceJpa implements LoanAccountDomainService {
             final AccountTransferRepository accountTransferRepository,
             final ApplicationCurrencyRepositoryWrapper applicationCurrencyRepository,
             final LoanRepaymentScheduleInstallmentRepository repaymentScheduleInstallmentRepository,
-            final LoanAccrualPlatformService loanAccrualPlatformService, final PlatformSecurityContext context,
+            final LoanAccrualWritePlatformService loanAccrualWritePlatformService, final PlatformSecurityContext context,
             final BusinessEventNotifierService businessEventNotifierService, final LoanUtilService loanUtilService, 
             final StandingInstructionRepository standingInstructionRepository) {
         this.loanAccountAssembler = loanAccountAssembler;
@@ -126,7 +130,7 @@ public class LoanAccountDomainServiceJpa implements LoanAccountDomainService {
         this.accountTransferRepository = accountTransferRepository;
         this.applicationCurrencyRepository = applicationCurrencyRepository;
         this.repaymentScheduleInstallmentRepository = repaymentScheduleInstallmentRepository;
-        this.loanAccrualPlatformService = loanAccrualPlatformService;
+        this.loanAccrualWritePlatformService = loanAccrualWritePlatformService;
         this.context = context;
         this.businessEventNotifierService = businessEventNotifierService;
         this.loanUtilService = loanUtilService;
@@ -558,12 +562,40 @@ public class LoanAccountDomainServiceJpa implements LoanAccountDomainService {
         }
 
         if (!loanScheduleAccrualDatas.isEmpty()) {
-            String error = this.loanAccrualPlatformService.addPeriodicAccruals(accruedTill, loanScheduleAccrualDatas);
-            if (error.length() > 0) {
-                String globalisationMessageCode = "error.msg.accrual.exception";
-                throw new GeneralPlatformDomainRuleException(globalisationMessageCode, error, error);
+            addPeriodicAccruals(accruedTill, loan, loanScheduleAccrualDatas);
+        }
+    }
+
+    /**
+     * Writes the accruals in the transaction that has changed the loan. LoanAccrualPlatformService gives each loan to another
+     * thread, so to another connection, and that one would wait here for the rows this transaction has locked.
+     */
+    private void addPeriodicAccruals(final LocalDate tilldate, final Loan loan,
+            final Collection<LoanScheduleAccrualData> loanScheduleAccrualDatas) {
+        final Long loanId = loan.getId();
+        // the accruals are written with JDBC: a later flush of what JPA still holds back would put the old totals over them
+        this.loanRepositoryWrapper.flush();
+        try {
+            // for the same reason JPA does not know them: a second change of the loan in this transaction would book them again
+            final long booked = this.loanTransactionRepository.countNotReversed(loanId, LoanTransactionType.ACCRUAL.getValue());
+            if (booked > countAccruals(loan)) { throw new IllegalStateException("its accruals were already recalculated in this request"); }
+            this.loanAccrualWritePlatformService.addPeriodicAccruals(tilldate, loanId, loanScheduleAccrualDatas);
+        } catch (final Exception e) {
+            logger.error("Periodic accrual failed for loan " + loanId, e);
+            final Throwable realCause = e.getCause() != null ? e.getCause() : e;
+            final String error = "failed to add accrual transaction for loan " + loanId + " with message " + realCause.getMessage();
+            throw new GeneralPlatformDomainRuleException("error.msg.accrual.exception", error, error);
+        }
+    }
+
+    private long countAccruals(final Loan loan) {
+        long accruals = 0;
+        for (final LoanTransaction transaction : loan.getLoanTransactions()) {
+            if (transaction.isAccrual()) { // not reversed
+                accruals++;
             }
         }
+        return accruals;
     }
 
     private void generateLoanScheduleAccrualData(final LocalDate accruedTill, final Collection<LoanScheduleAccrualData> loanScheduleAccrualDatas, 
