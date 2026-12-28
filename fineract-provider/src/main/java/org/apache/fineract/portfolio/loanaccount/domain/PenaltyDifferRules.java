@@ -74,6 +74,12 @@ public final class PenaltyDifferRules {
         }
     }
 
+    /** The loan's figures must not change while an approver is deciding a differ. {@code action}: "waive interest". */
+    public static GeneralPlatformDomainRuleException pendingApproval(final Long loanId, final String action) {
+        return new GeneralPlatformDomainRuleException(PREFIX + "pending.approval", "This loan has a penalty differ waiting for approval."
+                + " It must be approved, rejected or cancelled before you can " + action + ".", loanId);
+    }
+
     /** Recovery repayments (written-off loans) never carry a differ. */
     public static GeneralPlatformDomainRuleException notAllowedOnRecoveryRepayment(final Long requestId) {
         return new GeneralPlatformDomainRuleException(PREFIX + "not.allowed.for.recovery.repayment",

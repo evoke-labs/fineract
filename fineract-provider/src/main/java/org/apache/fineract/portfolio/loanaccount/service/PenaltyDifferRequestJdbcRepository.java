@@ -26,6 +26,7 @@ import org.apache.fineract.infrastructure.core.service.RoutingDataSource;
 import org.apache.fineract.portfolio.loanaccount.data.PenaltyDifferRequestData;
 import org.joda.time.LocalDate;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.BadSqlGrammarException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -41,6 +42,8 @@ public class PenaltyDifferRequestJdbcRepository {
             + " FROM l_penalty_differ_request WHERE id = ? FOR UPDATE";
     private static final String MARK_USED_SQL = "UPDATE l_penalty_differ_request SET status='USED', loan_transaction_id=?, used_at=NOW()"
             + " WHERE id=? AND status='APPROVED' AND loan_transaction_id IS NULL";
+    private static final String HAS_PENDING_SQL = "SELECT id FROM l_penalty_differ_request WHERE loan_id = ? AND status = 'PENDING' LIMIT 1";
+    private static final int MYSQL_NO_SUCH_TABLE = 1146;
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -58,6 +61,19 @@ public class PenaltyDifferRequestJdbcRepository {
     /** Marks an approved, unused request as used by the given repayment; returns the number of rows changed (1 or 0). */
     public int markUsed(final Long id, final Long loanTransactionId) {
         return this.jdbcTemplate.update(MARK_USED_SQL, loanTransactionId, id);
+    }
+
+    /**
+     * Whether the loan has a differ request waiting for approval. Runs for every company's waivers and foreclosures, so a
+     * database where backend-v2 has not created the table has no requests, instead of failing.
+     */
+    public boolean hasPendingRequest(final Long loanId) {
+        try {
+            return !this.jdbcTemplate.queryForList(HAS_PENDING_SQL, Long.class, loanId).isEmpty();
+        } catch (final BadSqlGrammarException e) {
+            if (e.getSQLException().getErrorCode() == MYSQL_NO_SUCH_TABLE) { return false; }
+            throw e;
+        }
     }
 
     static PenaltyDifferRequestData toData(final ResultSet rs) throws SQLException {

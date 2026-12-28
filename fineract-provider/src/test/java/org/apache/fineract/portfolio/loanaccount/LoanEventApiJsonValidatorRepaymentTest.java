@@ -54,6 +54,11 @@ public class LoanEventApiJsonValidatorRepaymentTest {
         assertValidationError(json(",\"penaltyDifferId\":-1"), "penaltyDifferId");
     }
 
+    @Test
+    public void acceptsThePrepayMark() {
+        this.validator.validateNewRepaymentTransaction(json(",\"prepayLoan\":true"));
+    }
+
     @Test(expected = UnsupportedParameterException.class)
     public void rejectsPenaltyAmountToCollect() {
         this.validator.validateNewRepaymentTransaction(json(",\"penaltyAmountToCollect\":\"100\""));

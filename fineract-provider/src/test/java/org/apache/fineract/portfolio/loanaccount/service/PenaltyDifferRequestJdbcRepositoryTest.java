@@ -19,21 +19,28 @@
 package org.apache.fineract.portfolio.loanaccount.service;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.mockito.Matchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.sql.Connection;
 import java.sql.Date;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.TimeZone;
+import org.apache.fineract.infrastructure.core.service.RoutingDataSource;
 import org.apache.fineract.portfolio.loanaccount.data.PenaltyDifferRequestData;
 import org.joda.time.DateTimeZone;
 import org.joda.time.LocalDate;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.springframework.jdbc.BadSqlGrammarException;
 
 public class PenaltyDifferRequestJdbcRepositoryTest {
 
@@ -77,6 +84,27 @@ public class PenaltyDifferRequestJdbcRepositoryTest {
     @Test
     public void mapsTheLoanTransactionIdOfAUsedRow() throws Exception {
         assertEquals(Long.valueOf(99), PenaltyDifferRequestJdbcRepository.toData(row(99L)).getLoanTransactionId());
+    }
+
+    private static PenaltyDifferRequestJdbcRepository repositoryWhoseQueryFailsWith(final SQLException failure) throws Exception {
+        final PreparedStatement statement = mock(PreparedStatement.class);
+        when(statement.executeQuery()).thenThrow(failure);
+        final Connection connection = mock(Connection.class);
+        when(connection.prepareStatement(anyString())).thenReturn(statement);
+        final RoutingDataSource dataSource = mock(RoutingDataSource.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        return new PenaltyDifferRequestJdbcRepository(dataSource);
+    }
+
+    @Test
+    public void aDatabaseWithoutTheDifferTableHasNoPendingRequest() throws Exception {
+        final SQLException missingTable = new SQLException("Table 'l_penalty_differ_request' doesn't exist", "42S02", 1146);
+        assertFalse(repositoryWhoseQueryFailsWith(missingTable).hasPendingRequest(5L));
+    }
+
+    @Test(expected = BadSqlGrammarException.class)
+    public void anyOtherSqlErrorIsNotHidden() throws Exception {
+        repositoryWhoseQueryFailsWith(new SQLException("Unknown column 'status'", "42S22", 1054)).hasPendingRequest(5L);
     }
 
     @Test

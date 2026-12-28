@@ -118,6 +118,8 @@ public interface LoanApiConstants {
     public static final String transactionDateParamName = "transactionDate";
     public static final String noteParamName = "note";
     public static final String penaltyDifferIdParamName = "penaltyDifferId";
+    // true when the repayment comes from the Prepay Loan action
+    public static final String prepayLoanParamName = "prepayLoan";
 
     public static final String canUseForTopup = "canUseForTopup";
     public static final String clientActiveLoanOptions = "clientActiveLoanOptions";

@@ -754,6 +754,10 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
     public CommandProcessingResult makeLoanRepayment(final Long loanId, final JsonCommand command, final boolean isRecoveryRepayment) {
 
         this.loanEventApiJsonValidator.validateNewRepaymentTransaction(command.json());
+        // only the Prepay Loan action: money already received elsewhere (field app, cheques) is still posted
+        if (command.booleanPrimitiveValueOfParameterNamed(LoanApiConstants.prepayLoanParamName)) {
+            refuseWhilePenaltyDifferIsPending(loanId, command, "prepay the loan");
+        }
 
         final LocalDate transactionDate = command.localDateValueOfParameterNamed("transactionDate");
         final BigDecimal transactionAmount = command.bigDecimalValueOfParameterNamed("transactionAmount");
@@ -1019,6 +1023,18 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
                 .build();
     }
 
+    private void refuseWhilePenaltyDifferIsPending(final Long loanId, final JsonCommand command, final String action) {
+        if (isPenaltyDifferPending(loanId, command)) { throw PenaltyDifferRules.pendingApproval(loanId, action); }
+    }
+
+    /**
+     * Whether a new action has to wait for the loan's penalty differ to be decided. Never for a checker approving a command
+     * submitted earlier (it carries its command id): it was accepted before the differ was requested.
+     */
+    private boolean isPenaltyDifferPending(final Long loanId, final JsonCommand command) {
+        return command.commandId() == null && this.penaltyDifferRequestRepository.hasPendingRequest(loanId);
+    }
+
     @Transactional
     @Override
     public CommandProcessingResult waiveInterestOnLoan(final Long loanId, final JsonCommand command) {
@@ -1026,6 +1042,7 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
         AppUser currentUser = getAppUserIfPresent();
 
         this.loanEventApiJsonValidator.validateTransaction(command.json());
+        refuseWhilePenaltyDifferIsPending(loanId, command, "waive interest");
 
         final Map<String, Object> changes = new LinkedHashMap<>();
         changes.put("transactionDate", command.stringValueOfParameterNamed("transactionDate"));
@@ -1610,6 +1627,14 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
     @Transactional
     @Override
     public CommandProcessingResult waiveLoanCharge(final Long loanId, final Long loanChargeId, final JsonCommand command) {
+        // fees (e.g. a cheque return fee) can still be waived
+        if (isPenaltyDifferPending(loanId, command) && retrieveLoanChargeBy(loanId, loanChargeId).isPenaltyCharge()) {
+            throw PenaltyDifferRules.pendingApproval(loanId, "waive penalty");
+        }
+        return waiveCharge(loanId, loanChargeId, command);
+    }
+
+    private CommandProcessingResult waiveCharge(final Long loanId, final Long loanChargeId, final JsonCommand command) {
 
         AppUser currentUser = getAppUserIfPresent();
 
@@ -1695,6 +1720,7 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
     @Override
     public CommandProcessingResult bulkWaivePenaltyCharges(final Long loanId, final JsonCommand command) {
         this.loanEventApiJsonValidator.validateBulkPenaltyChargeTransaction(command.json());
+        refuseWhilePenaltyDifferIsPending(loanId, command, "waive penalty");
         final List<Long> chargeIds = extractChargeIds(command);
 
         final Loan loan = this.loanAssembler.assembleFrom(loanId);
@@ -1715,7 +1741,7 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
 
         final JsonCommand singleChargeCommand = JsonCommand.fromExistingCommand(command, new JsonObject());
         for (final Long chargeId : chargeIds) {
-            waiveLoanCharge(loanId, chargeId, singleChargeCommand);
+            waiveCharge(loanId, chargeId, singleChargeCommand);
         }
 
         final Map<String, Object> changes = new LinkedHashMap<>();
@@ -3212,6 +3238,7 @@ public class LoanWritePlatformServiceJpaRepositoryImpl implements LoanWritePlatf
     @Override
     @Transactional
     public CommandProcessingResult forecloseLoan(final Long loanId, final JsonCommand command) {
+        refuseWhilePenaltyDifferIsPending(loanId, command, "foreclose the loan");
         final String json = command.json();
         final JsonElement element = fromApiJsonHelper.parse(json);
         final Loan loan = this.loanAssembler.assembleFrom(loanId);
