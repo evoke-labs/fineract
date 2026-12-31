@@ -23,6 +23,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +54,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.stereotype.Service;
@@ -66,6 +68,40 @@ public class LoanArrearsAgingServiceImpl implements LoanArrearsAgingService, Bus
     private final LoanRepositoryWrapper loanRepositoryWrapper;
     private final DateTimeFormatter formatter = DateTimeFormat.forPattern("yyyy-MM-dd");
     private final JdbcTemplate jdbcTemplate;
+
+    private static final int LOAN_IDS_IN_A_RANGE = 10000;
+    private static final int ATTEMPTS = 3;
+
+    // "completed_derived = 0" and not "is false": for that, MySQL reads all installments of a loan instead of using the index
+    private static final String OVERDUE_INSTALLMENTS = " FROM m_loan ml INNER JOIN m_loan_repayment_schedule mr on mr.loan_id = ml.id"
+            + " left join m_product_loan_recalculation_details prd on prd.product_id = ml.product_id"
+            + " WHERE ml.loan_status_id = 300 and mr.completed_derived = 0"
+            + " and mr.duedate < SUBDATE(CURDATE(),INTERVAL ifnull(ml.grace_on_arrears_ageing,0) day)"
+            + " and not exists (select 1 from l_yard_loan_freeze yf where yf.loan_id = ml.id and yf.status = 'FROZEN' and mr.duedate > yf.yard_date)";
+
+    private static final String PRINCIPAL_OVERDUE = "SUM(ifnull(mr.principal_amount, 0) - ifnull(mr.principal_completed_derived, 0) - ifnull(mr.principal_writtenoff_derived, 0))";
+    private static final String INTEREST_OVERDUE = "SUM(ifnull(mr.interest_amount, 0) - ifnull(mr.interest_writtenoff_derived, 0) - ifnull(mr.interest_waived_derived, 0) - "
+            + "ifnull(mr.interest_completed_derived, 0))";
+    private static final String FEE_CHARGES_OVERDUE = "SUM(ifnull(mr.fee_charges_amount, 0) - ifnull(mr.fee_charges_writtenoff_derived, 0) - "
+            + "ifnull(mr.fee_charges_waived_derived, 0) - ifnull(mr.fee_charges_completed_derived, 0))";
+    private static final String PENALTY_CHARGES_OVERDUE = "SUM(ifnull(mr.penalty_charges_amount, 0) - ifnull(mr.penalty_charges_writtenoff_derived, 0) - "
+            + "ifnull(mr.penalty_charges_waived_derived, 0) - ifnull(mr.penalty_charges_completed_derived, 0))";
+
+    private static final String INSERT_ARREARS = "INSERT INTO m_loan_arrears_aging(`loan_id`,`principal_overdue_derived`,`interest_overdue_derived`,"
+            + "`fee_charges_overdue_derived`,`penalty_charges_overdue_derived`,`total_overdue_derived`,`overdue_since_date_derived`) ";
+    private static final String OR_UPDATE_ARREARS = " ON DUPLICATE KEY UPDATE principal_overdue_derived = VALUES(principal_overdue_derived),"
+            + " interest_overdue_derived = VALUES(interest_overdue_derived), fee_charges_overdue_derived = VALUES(fee_charges_overdue_derived),"
+            + " penalty_charges_overdue_derived = VALUES(penalty_charges_overdue_derived), total_overdue_derived = VALUES(total_overdue_derived),"
+            + " overdue_since_date_derived = VALUES(overdue_since_date_derived)";
+
+    private static final String REFRESH_OVERDUE_LOANS = INSERT_ARREARS + "select ml.id, " + PRINCIPAL_OVERDUE + ", " + INTEREST_OVERDUE + ", "
+            + FEE_CHARGES_OVERDUE + ", " + PENALTY_CHARGES_OVERDUE + ", " + PRINCIPAL_OVERDUE + "+" + INTEREST_OVERDUE + "+"
+            + FEE_CHARGES_OVERDUE + "+" + PENALTY_CHARGES_OVERDUE + ", MIN(mr.duedate)" + OVERDUE_INSTALLMENTS
+            + " and (prd.arrears_based_on_original_schedule = 0 or prd.arrears_based_on_original_schedule is null)"
+            + " and ml.id >= ? and ml.id < ? GROUP BY ml.id" + OR_UPDATE_ARREARS;
+
+    private static final String REMOVE_LOANS_NOT_OVERDUE = "DELETE FROM m_loan_arrears_aging WHERE loan_id >= ? and loan_id < ?"
+            + " and not exists (select 1" + OVERDUE_INSTALLMENTS + " and ml.id = m_loan_arrears_aging.loan_id)";
 
     @Autowired
     public LoanArrearsAgingServiceImpl(final RoutingDataSource dataSource, final BusinessEventNotifierService businessEventNotifierService,
@@ -112,64 +148,55 @@ public class LoanArrearsAgingServiceImpl implements LoanArrearsAgingService, Bus
         }
     }
 
-    @Transactional
+    /**
+     * Brings the table up to date in place, a range of loan ids at a time and each statement on its own: the figures stay
+     * readable during the run, a run that fails leaves the figures of the run before, and no statement comes near a time
+     * limit of the database or holds the loans of the users for long.
+     */
     @Override
     @CronTarget(jobName = JobName.UPDATE_LOAN_ARREARS_AGEING)
     public void updateLoanArrearsAgeingDetails() {
 
         if (ThreadLocalContextUtil.getVTReplicaMode()) {
-            this.jdbcTemplate.execute("SET workload = OLAP");
             ThreadLocalContextUtil.usePrimary(jdbcTemplate);
         }
 
-        this.jdbcTemplate.execute("truncate table m_loan_arrears_aging");
-
-        final StringBuilder updateSqlBuilder = new StringBuilder(900);
-        final String principalOverdueCalculationSql = "SUM(ifnull(mr.principal_amount, 0) - ifnull(mr.principal_completed_derived, 0) - ifnull(mr.principal_writtenoff_derived, 0))";
-        final String interestOverdueCalculationSql = "SUM(ifnull(mr.interest_amount, 0) - ifnull(mr.interest_writtenoff_derived, 0) - ifnull(mr.interest_waived_derived, 0) - "
-                + "ifnull(mr.interest_completed_derived, 0))";
-        final String feeChargesOverdueCalculationSql = "SUM(ifnull(mr.fee_charges_amount, 0) - ifnull(mr.fee_charges_writtenoff_derived, 0) - "
-                + "ifnull(mr.fee_charges_waived_derived, 0) - ifnull(mr.fee_charges_completed_derived, 0))";
-        final String penaltyChargesOverdueCalculationSql = "SUM(ifnull(mr.penalty_charges_amount, 0) - ifnull(mr.penalty_charges_writtenoff_derived, 0) - "
-                + "ifnull(mr.penalty_charges_waived_derived, 0) - ifnull(mr.penalty_charges_completed_derived, 0))";
-
-        updateSqlBuilder
-                .append("INSERT INTO m_loan_arrears_aging(`loan_id`,`principal_overdue_derived`,`interest_overdue_derived`,`fee_charges_overdue_derived`,`penalty_charges_overdue_derived`,`total_overdue_derived`,`overdue_since_date_derived`)");
-        updateSqlBuilder.append("select ml.id as loanId,");
-        updateSqlBuilder.append(principalOverdueCalculationSql + " as principal_overdue_derived,");
-        updateSqlBuilder.append(interestOverdueCalculationSql + " as interest_overdue_derived,");
-        updateSqlBuilder.append(feeChargesOverdueCalculationSql + " as fee_charges_overdue_derived,");
-        updateSqlBuilder.append(penaltyChargesOverdueCalculationSql + " as penalty_charges_overdue_derived,");
-        updateSqlBuilder.append(principalOverdueCalculationSql + "+" + interestOverdueCalculationSql + "+");
-        updateSqlBuilder.append(feeChargesOverdueCalculationSql + "+" + penaltyChargesOverdueCalculationSql + " as total_overdue_derived,");
-        updateSqlBuilder.append("MIN(mr.duedate) as overdue_since_date_derived ");
-        updateSqlBuilder.append(" FROM m_loan ml ");
-        updateSqlBuilder.append(" INNER JOIN m_loan_repayment_schedule mr on mr.loan_id = ml.id ");
-        updateSqlBuilder.append(" left join m_product_loan_recalculation_details prd on prd.product_id = ml.product_id ");
-        updateSqlBuilder.append(" WHERE ml.loan_status_id = 300 "); // active
-        updateSqlBuilder.append(" and mr.completed_derived is false ");
-        updateSqlBuilder.append(" and mr.duedate < SUBDATE(CURDATE(),INTERVAL  ifnull(ml.grace_on_arrears_ageing,0) day) ");
-        updateSqlBuilder.append(
-                " and not exists (select 1 from l_yard_loan_freeze yf where yf.loan_id = ml.id and yf.status = 'FROZEN' and mr.duedate > yf.yard_date) ");
-        updateSqlBuilder.append(" and (prd.arrears_based_on_original_schedule = 0 or prd.arrears_based_on_original_schedule is null) ");
-        updateSqlBuilder.append(" GROUP BY ml.id");
-        updateSqlBuilder.append(" ON DUPLICATE KEY UPDATE");
-        updateSqlBuilder.append(" principal_overdue_derived = VALUES(principal_overdue_derived),");
-        updateSqlBuilder.append(" interest_overdue_derived = VALUES(interest_overdue_derived),");
-        updateSqlBuilder.append(" fee_charges_overdue_derived = VALUES(fee_charges_overdue_derived),");
-        updateSqlBuilder.append(" penalty_charges_overdue_derived = VALUES(penalty_charges_overdue_derived),");
-        updateSqlBuilder.append(" total_overdue_derived = VALUES(total_overdue_derived),");
-        updateSqlBuilder.append(" overdue_since_date_derived = VALUES(overdue_since_date_derived);");
-
-        List<String> insertStatements = updateLoanArrearsAgeingDetailsWithOriginalSchedule();
-        insertStatements.add(0, updateSqlBuilder.toString());
-        final int[] results = this.jdbcTemplate.batchUpdate(insertStatements.toArray(new String[0]));
+        final Long lastLoanId = this.jdbcTemplate.queryForObject("select ifnull(max(id), 0) from m_loan", Long.class);
         int result = 0;
-        for (int i : results) {
-            result += i;
+        int ranges = 0;
+        final List<String> failedRanges = new ArrayList<>();
+        PessimisticLockingFailureException firstFailure = null;
+        for (long from = 0; from <= lastLoanId; from += LOAN_IDS_IN_A_RANGE) {
+            final long to = from + LOAN_IDS_IN_A_RANGE;
+            ranges++;
+            try {
+                result += updateUnlessLocked(REFRESH_OVERDUE_LOANS, from, to);
+                result += updateUnlessLocked(REMOVE_LOANS_NOT_OVERDUE, from, to);
+            } catch (final PessimisticLockingFailureException e) {
+                logger.error("Arrears ageing of the loans " + from + " to " + (to - 1) + " met a lock, they keep their figures", e);
+                failedRanges.add(from + "-" + (to - 1));
+                if (firstFailure == null) {
+                    firstFailure = e;
+                }
+            }
         }
+        result += updateLoanArrearsAgeingDetailsWithOriginalSchedule();
 
         logger.info(ThreadLocalContextUtil.getTenant().getName() + ": Results affected by update: " + result);
+        if (firstFailure != null) { throw new IllegalStateException("Arrears ageing met a lock in " + failedRanges.size() + " of " + ranges
+                + " ranges of loan ids, these keep their figures: " + failedRanges, firstFailure); }
+    }
+
+    /** A user's work on one of the loans can hold its rows for longer than the database waits. */
+    private int updateUnlessLocked(final String sql, final Object... arguments) {
+        for (int attempt = 1;; attempt++) {
+            try {
+                return this.jdbcTemplate.update(sql, arguments);
+            } catch (final PessimisticLockingFailureException e) {
+                if (attempt == ATTEMPTS) { throw e; }
+                logger.warn("Arrears ageing met a lock, attempt " + attempt + " of " + ATTEMPTS + ": " + e.getMostSpecificCause().getMessage());
+            }
+        }
     }
 
     @Override
@@ -251,33 +278,31 @@ public class LoanArrearsAgingServiceImpl implements LoanArrearsAgingService, Bus
         return frozenYardDate == null ? null : new LocalDate(frozenYardDate.getTime());
     }
 
-    private List<String> updateLoanArrearsAgeingDetailsWithOriginalSchedule() {
-        List<String> insertStatement = new ArrayList<>();
+    private int updateLoanArrearsAgeingDetailsWithOriginalSchedule() {
+        final List<Long> loanIds = this.jdbcTemplate.queryForList("select ml.id" + OVERDUE_INSTALLMENTS
+                + " and prd.arrears_based_on_original_schedule = 1 group by ml.id", Long.class);
+        if (loanIds.isEmpty()) { return 0; }
 
-        final StringBuilder loanIdentifier = new StringBuilder();
-        loanIdentifier.append("select ml.id as loanId FROM m_loan ml  ");
-        loanIdentifier.append("INNER JOIN m_loan_repayment_schedule mr on mr.loan_id = ml.id ");
-        loanIdentifier
-                .append("inner join m_product_loan_recalculation_details prd on prd.product_id = ml.product_id and prd.arrears_based_on_original_schedule = 1  ");
-        loanIdentifier.append("WHERE ml.loan_status_id = 300 and mr.completed_derived is false ");
-        loanIdentifier.append("and mr.duedate < SUBDATE(CURDATE(),INTERVAL ifnull(ml.grace_on_arrears_ageing,0) day) ");
-        loanIdentifier.append(
-                "and not exists (select 1 from l_yard_loan_freeze yf where yf.loan_id = ml.id and yf.status = 'FROZEN' and mr.duedate > yf.yard_date) group by ml.id");
-        List<Long> loanIds = this.jdbcTemplate.queryForList(loanIdentifier.toString(), Long.class);
-        if (!loanIds.isEmpty()) {
-            String loanIdsAsString = loanIds.toString();
-            loanIdsAsString = loanIdsAsString.substring(1, loanIdsAsString.length() - 1);
-            OriginalScheduleExtractor originalScheduleExtractor = new OriginalScheduleExtractor(loanIdsAsString);
-            Map<Long, List<LoanSchedulePeriodData>> scheduleDate = this.jdbcTemplate.query(originalScheduleExtractor.schema,
-                    originalScheduleExtractor);
+        String loanIdsAsString = loanIds.toString();
+        loanIdsAsString = loanIdsAsString.substring(1, loanIdsAsString.length() - 1);
+        OriginalScheduleExtractor originalScheduleExtractor = new OriginalScheduleExtractor(loanIdsAsString);
+        Map<Long, List<LoanSchedulePeriodData>> scheduleDate = this.jdbcTemplate.query(originalScheduleExtractor.schema,
+                originalScheduleExtractor);
 
-            List<Map<String, Object>> loanSummary = getLoanSummary(loanIdsAsString);
-            updateSchheduleWithPaidDetail(scheduleDate, loanSummary);
-            createInsertStatements(insertStatement, scheduleDate, true);
+        List<Map<String, Object>> loanSummary = getLoanSummary(loanIdsAsString);
+        updateSchheduleWithPaidDetail(scheduleDate, loanSummary);
+
+        int result = 0;
+        for (final Long loanId : loanIds) {
+            // none when the loan is late on its current schedule but not on the original one
+            final List<String> insertStatement = new ArrayList<>(1);
+            if (scheduleDate.containsKey(loanId)) {
+                createInsertStatements(insertStatement, Collections.singletonMap(loanId, scheduleDate.get(loanId)), true);
+            }
+            result += updateUnlessLocked(insertStatement.isEmpty() ? "DELETE FROM m_loan_arrears_aging WHERE loan_id = " + loanId
+                    : insertStatement.get(0));
         }
-
-        return insertStatement;
-
+        return result;
     }
 
     private List<Map<String, Object>> getLoanSummary(final String loanIdsAsString) {
@@ -358,9 +383,7 @@ public class LoanArrearsAgingServiceImpl implements LoanArrearsAgingService, Bus
     private String constructInsertStatement(final Long loanId, BigDecimal principalOverdue, BigDecimal interestOverdue,
             BigDecimal feeOverdue, BigDecimal penaltyOverdue, LocalDate overDueSince) {
         final StringBuilder insertStatementBuilder = new StringBuilder(900);
-        insertStatementBuilder
-                .append("INSERT INTO m_loan_arrears_aging(`loan_id`,`principal_overdue_derived`,`interest_overdue_derived`,")
-                .append("`fee_charges_overdue_derived`,`penalty_charges_overdue_derived`,`total_overdue_derived`,`overdue_since_date_derived`) VALUES(");
+        insertStatementBuilder.append(INSERT_ARREARS).append("VALUES(");
         insertStatementBuilder.append(loanId).append(",");
         insertStatementBuilder.append(principalOverdue).append(",");
         insertStatementBuilder.append(interestOverdue).append(",");
@@ -368,7 +391,7 @@ public class LoanArrearsAgingServiceImpl implements LoanArrearsAgingService, Bus
         insertStatementBuilder.append(penaltyOverdue).append(",");
         BigDecimal totalOverDue = principalOverdue.add(interestOverdue).add(feeOverdue).add(penaltyOverdue);
         insertStatementBuilder.append(totalOverDue).append(",'");
-        insertStatementBuilder.append(this.formatter.print(overDueSince)).append("')");
+        insertStatementBuilder.append(this.formatter.print(overDueSince)).append("')").append(OR_UPDATE_ARREARS);
         return insertStatementBuilder.toString();
     }
 
